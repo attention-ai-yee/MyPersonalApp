@@ -41,6 +41,8 @@ yarn-error.*
 *.db-shm
 *.sqlite
 *.sqlite3
+bridge/.bridge-secret.json
+bridge/data/
 
 # local iOS build artifacts
 /build

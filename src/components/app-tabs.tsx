@@ -13,8 +13,18 @@ export default function AppTabs() {
       indicatorColor={colors.accentSoft}
       labelStyle={{ selected: { color: colors.accent } }}>
       <NativeTabs.Trigger name="index">
+        <NativeTabs.Trigger.Label>遥控助手</NativeTabs.Trigger.Label>
+        <NativeTabs.Trigger.Icon
+          sf="sparkles"
+          src={require('@/assets/images/tabIcons/home.png')}
+          renderingMode="template"
+        />
+      </NativeTabs.Trigger>
+
+      <NativeTabs.Trigger name="notes">
         <NativeTabs.Trigger.Label>离线笔记</NativeTabs.Trigger.Label>
         <NativeTabs.Trigger.Icon
+          sf="note.text"
           src={require('@/assets/images/tabIcons/home.png')}
           renderingMode="template"
         />
@@ -23,6 +33,7 @@ export default function AppTabs() {
       <NativeTabs.Trigger name="explore">
         <NativeTabs.Trigger.Label>备份验收</NativeTabs.Trigger.Label>
         <NativeTabs.Trigger.Icon
+          sf="checkmark.shield"
           src={require('@/assets/images/tabIcons/explore.png')}
           renderingMode="template"
         />

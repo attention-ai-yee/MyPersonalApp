@@ -495,7 +495,7 @@ function InfoRow({ label, value, mono = false }: { label: string; value: string;
       <Text
         style={[
           styles.infoValue,
-          { color: theme.text, fontFamily: mono ? Fonts.mono : undefined },
+          { color: theme.text, fontFamily: mono ? Fonts.mono : undefined, fontSize: mono ? 12 : 13 },
         ]}
         selectable>
         {value}
