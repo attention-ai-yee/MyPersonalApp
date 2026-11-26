@@ -4,6 +4,7 @@ import { type ComponentRef, useCallback, useEffect, useRef, useState } from 'rea
 import {
   ActivityIndicator,
   Alert,
+  Keyboard,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -136,6 +137,7 @@ export default function RemoteControlScreen() {
 
   const [sessionsVisible, setSessionsVisible] = useState(false);
   const [pickerType, setPickerType] = useState<'workspace' | 'model' | 'mode' | null>(null);
+  const [keyboardVisible, setKeyboardVisible] = useState(false);
 
   const stopPolling = useCallback(() => {
     if (pollTimerRef.current) {
@@ -291,7 +293,15 @@ export default function RemoteControlScreen() {
   );
 
   useEffect(() => {
-    return () => stopPolling();
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const showSub = Keyboard.addListener(showEvent, () => setKeyboardVisible(true));
+    const hideSub = Keyboard.addListener(hideEvent, () => setKeyboardVisible(false));
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+      stopPolling();
+    };
   }, [stopPolling]);
 
   const handleCreateSession = async () => {
@@ -530,7 +540,14 @@ export default function RemoteControlScreen() {
   ];
 
   const topPadding = Platform.OS === 'web' ? Spacing.six + Spacing.two : insets.top + Spacing.two;
-  const bottomPadding = insets.bottom + BottomTabInset;
+  const composerBottomSpacing =
+    Platform.OS === 'web'
+      ? 12
+      : keyboardVisible
+        ? 8
+        : Platform.OS === 'ios'
+          ? Math.max(insets.bottom, 20) + BottomTabInset
+          : insets.bottom + BottomTabInset + 8;
 
   const badgeProps =
     connState === 'online'
@@ -545,64 +562,64 @@ export default function RemoteControlScreen() {
     <KeyboardAvoidingView
       style={[styles.flex, { backgroundColor: theme.background }]}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <View style={[styles.flex, { paddingTop: topPadding, paddingBottom: bottomPadding }]}>
+      <View style={[styles.flex, { paddingTop: topPadding }]}>
         {/* Top Bar */}
         <View style={[styles.headerContainer, { borderBottomColor: theme.border }]}>
           <View style={styles.headerTopRow}>
-            <View style={styles.headerTitleGroup}>
-              <Text style={[styles.headerTitle, { color: theme.text }]}>Antigravity 遥控</Text>
-              <Pressable
-                onPress={() => setPairingVisible(true)}
-                style={[styles.statusBadge, { backgroundColor: badgeProps.bg }]}>
-                <Text style={[styles.statusBadgeText, { color: badgeProps.fg }]}>
-                  {badgeProps.text}
-                </Text>
-              </Pressable>
-            </View>
+            <Text style={[styles.headerTitle, { color: theme.text }]} numberOfLines={1}>
+              Antigravity 遥控
+            </Text>
+            <Pressable
+              onPress={() => setPairingVisible(true)}
+              style={[styles.statusBadge, { backgroundColor: badgeProps.bg }]}>
+              <Text style={[styles.statusBadgeText, { color: badgeProps.fg }]} numberOfLines={1}>
+                {badgeProps.text}
+              </Text>
+            </Pressable>
+          </View>
 
-            <View style={styles.headerActions}>
-              <Pressable
-                onPress={() => setSessionsVisible(true)}
-                style={({ pressed }) => [
-                  styles.headerBtn,
-                  {
-                    backgroundColor: theme.backgroundElement,
-                    borderColor: theme.border,
-                    opacity: pressed ? 0.7 : 1,
-                  },
-                ]}>
-                <Text style={[styles.headerBtnText, { color: theme.text }]}>
-                  会话{sessions.length > 0 ? `(${sessions.length})` : ''}
-                </Text>
-              </Pressable>
-              <Pressable
-                onPress={() => void handleCreateSession()}
-                style={({ pressed }) => [
-                  styles.headerBtn,
-                  {
-                    backgroundColor: theme.backgroundElement,
-                    borderColor: theme.border,
-                    opacity: pressed ? 0.7 : 1,
-                  },
-                ]}>
-                <Text style={[styles.headerBtnText, { color: theme.accent }]}>+ 新建</Text>
-              </Pressable>
-              <Pressable
-                onPress={() => {
-                  setPairingFeedback(null);
-                  setPairingVisible(true);
-                }}
-                style={({ pressed }) => [
-                  styles.headerBtn,
-                  {
-                    backgroundColor: theme.backgroundElement,
-                    borderColor: theme.border,
-                    opacity: pressed ? 0.7 : 1,
-                  },
-                ]}>
-                <Text style={[styles.headerBtnText, { color: theme.textSecondary }]}>配置</Text>
-              </Pressable>
-            </View>
+          <View style={styles.headerActions}>
+            <Pressable
+              onPress={() => setSessionsVisible(true)}
+              style={({ pressed }) => [
+                styles.headerBtn,
+                {
+                  backgroundColor: theme.backgroundElement,
+                  borderColor: theme.border,
+                  opacity: pressed ? 0.7 : 1,
+                },
+              ]}>
+              <Text style={[styles.headerBtnText, { color: theme.text }]}>
+                会话{sessions.length > 0 ? `(${sessions.length})` : ''}
+              </Text>
+            </Pressable>
+            <Pressable
+              onPress={() => void handleCreateSession()}
+              style={({ pressed }) => [
+                styles.headerBtn,
+                {
+                  backgroundColor: theme.backgroundElement,
+                  borderColor: theme.border,
+                  opacity: pressed ? 0.7 : 1,
+                },
+              ]}>
+              <Text style={[styles.headerBtnText, { color: theme.accent }]}>+ 新建会话</Text>
+            </Pressable>
+            <Pressable
+              onPress={() => {
+                setPairingFeedback(null);
+                setPairingVisible(true);
+              }}
+              style={({ pressed }) => [
+                styles.headerBtn,
+                {
+                  backgroundColor: theme.backgroundElement,
+                  borderColor: theme.border,
+                  opacity: pressed ? 0.7 : 1,
+                },
+              ]}>
+              <Text style={[styles.headerBtnText, { color: theme.textSecondary }]}>连接配置</Text>
+            </Pressable>
           </View>
 
           {/* Config Chips Strip */}
@@ -755,7 +772,11 @@ export default function RemoteControlScreen() {
         <View
           style={[
             styles.composerContainer,
-            { backgroundColor: theme.backgroundElement, borderTopColor: theme.border },
+            {
+              backgroundColor: theme.backgroundElement,
+              borderColor: theme.border,
+              marginBottom: composerBottomSpacing,
+            },
           ]}>
           <View style={styles.composerInner}>
             <TextInput
@@ -764,7 +785,7 @@ export default function RemoteControlScreen() {
               placeholder={
                 connState === 'online'
                   ? '给 Antigravity 下达任务或追问…'
-                  : '请先点上方「配置」完成配对'
+                  : '请先点上方「连接配置」完成配对'
               }
               placeholderTextColor={theme.textSecondary}
               multiline
@@ -811,8 +832,14 @@ export default function RemoteControlScreen() {
         animationType="slide"
         transparent
         onRequestClose={() => setPairingVisible(false)}>
-        <View style={styles.modalBackdrop}>
-          <View style={[styles.modalSheet, { backgroundColor: theme.backgroundElement }]}>
+        <KeyboardAvoidingView
+          style={styles.modalBackdrop}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+          <View style={[styles.modalSheet, styles.modalTall, { backgroundColor: theme.backgroundElement }]}>
+            <ScrollView
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={styles.modalScrollContent}>
             <View style={styles.modalHeader}>
               <Text style={[styles.modalTitle, { color: theme.text }]}>Bridge 连接与配对</Text>
               <Pressable onPress={() => setPairingVisible(false)}>
@@ -933,8 +960,9 @@ export default function RemoteControlScreen() {
                 </Text>
               </Pressable>
             ) : null}
+            </ScrollView>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* Sessions Drawer Modal */}
@@ -1261,7 +1289,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: Spacing.three,
     paddingBottom: 10,
     borderBottomWidth: StyleSheet.hairlineWidth,
-    gap: 8,
+    gap: 10,
   },
   headerTopRow: {
     flexDirection: 'row',
@@ -1269,39 +1297,35 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 8,
   },
-  headerTitleGroup: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    flexShrink: 1,
-  },
   headerTitle: {
-    fontSize: 20,
+    fontSize: 22,
     fontWeight: '700',
     letterSpacing: -0.3,
+    flexShrink: 1,
   },
   statusBadge: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
     borderRadius: 999,
+    flexShrink: 0,
   },
   statusBadgeText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '700',
   },
   headerActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 8,
   },
   headerBtn: {
-    paddingHorizontal: 9,
-    paddingVertical: 5,
-    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
   },
   headerBtnText: {
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '600',
   },
   chipsScroll: {
@@ -1461,14 +1485,17 @@ const styles = StyleSheet.create({
     fontSize: 11,
   },
   composerContainer: {
-    borderTopWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: Spacing.three,
-    paddingVertical: 10,
-    alignItems: 'center',
+    alignSelf: 'center',
+    width: '94%',
+    maxWidth: MaxContentWidth,
+    borderWidth: 1,
+    borderRadius: 18,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    marginTop: 6,
   },
   composerInner: {
     width: '100%',
-    maxWidth: MaxContentWidth,
     flexDirection: 'row',
     alignItems: 'flex-end',
     gap: 8,
@@ -1476,19 +1503,24 @@ const styles = StyleSheet.create({
   composerInput: {
     flex: 1,
     borderWidth: 1,
-    borderRadius: 14,
+    borderRadius: 12,
     paddingHorizontal: 12,
     paddingVertical: 9,
     fontSize: 15,
+    minHeight: 40,
     maxHeight: 110,
   },
   sendButton: {
-    borderRadius: 14,
+    borderRadius: 12,
     paddingHorizontal: 16,
-    paddingVertical: 11,
+    height: 40,
     justifyContent: 'center',
     alignItems: 'center',
-    minWidth: 64,
+    minWidth: 66,
+  },
+  modalScrollContent: {
+    gap: 12,
+    paddingBottom: 8,
   },
   sendButtonText: {
     color: '#FFFFFF',
