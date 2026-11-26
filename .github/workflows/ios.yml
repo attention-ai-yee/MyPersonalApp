@@ -1,0 +1,116 @@
+name: Build unsigned iOS IPA
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: ios-unsigned-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Inspect macOS & Xcode toolchain
+        run: |
+          sw_vers
+          ls -d /Applications/Xcode*.app || true
+          xcode-select -p
+          xcodebuild -version
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: TypeScript check
+        run: npx tsc --noEmit
+
+      - name: Generate native iOS project (Expo CNG)
+        run: npx expo prebuild --platform ios --clean
+        env:
+          CI: '1'
+
+      - name: Ensure CocoaPods installed & detect Xcode target
+        id: ios_target
+        run: |
+          set -euo pipefail
+          ls -la ios
+          if [ -f ios/Podfile ] && [ ! -d ios/Pods ]; then
+            echo "ios/Pods not found; running pod install..."
+            (cd ios && pod install)
+          fi
+
+          WORKSPACE_PATH=$(find ios -maxdepth 1 -name "*.xcworkspace" | head -n 1 || true)
+          if [ -n "$WORKSPACE_PATH" ]; then
+            echo "Using workspace: $WORKSPACE_PATH"
+            xcodebuild -list -workspace "$WORKSPACE_PATH"
+            SCHEME_NAME=$(basename "$WORKSPACE_PATH" .xcworkspace)
+            echo "target_flag=-workspace" >> "$GITHUB_OUTPUT"
+            echo "target_path=$WORKSPACE_PATH" >> "$GITHUB_OUTPUT"
+            echo "scheme=$SCHEME_NAME" >> "$GITHUB_OUTPUT"
+          else
+            PROJECT_PATH=$(find ios -maxdepth 1 -name "*.xcodeproj" | head -n 1 || true)
+            if [ -z "$PROJECT_PATH" ]; then
+              echo "::error::Neither .xcworkspace nor .xcodeproj found in ios/"
+              exit 1
+            fi
+            echo "Using project: $PROJECT_PATH"
+            xcodebuild -list -project "$PROJECT_PATH"
+            SCHEME_NAME=$(basename "$PROJECT_PATH" .xcodeproj)
+            echo "target_flag=-project" >> "$GITHUB_OUTPUT"
+            echo "target_path=$PROJECT_PATH" >> "$GITHUB_OUTPUT"
+            echo "scheme=$SCHEME_NAME" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Archive for physical iPhone (Release, unsigned)
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            "${{ steps.ios_target.outputs.target_flag }}" "${{ steps.ios_target.outputs.target_path }}" \
+            -scheme "${{ steps.ios_target.outputs.scheme }}" \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$PWD/build/App.xcarchive" \
+            archive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM=""
+
+      - name: Verify embedded JS bundle & package unsigned IPA
+        run: |
+          set -euo pipefail
+          rm -rf Payload MyPersonalApp.ipa
+          mkdir -p Payload
+          cp -R build/App.xcarchive/Products/Applications/*.app Payload/
+          APP_BUNDLE=$(find Payload -maxdepth 1 -name "*.app" | head -n 1)
+          if [ -z "$APP_BUNDLE" ]; then
+            echo "::error::No .app bundle found inside xcarchive"
+            exit 1
+          fi
+          echo "Packaged app bundle: $APP_BUNDLE"
+          ls -la "$APP_BUNDLE"
+          if [ ! -f "$APP_BUNDLE/main.jsbundle" ]; then
+            echo "::error::main.jsbundle missing inside $APP_BUNDLE (Release JS bundle was not embedded!)"
+            exit 1
+          fi
+          ls -lh "$APP_BUNDLE/main.jsbundle"
+          ditto -c -k --keepParent Payload MyPersonalApp.ipa
+          ls -lh MyPersonalApp.ipa
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-unsigned
+          path: MyPersonalApp.ipa
+          retention-days: 14
+          if-no-files-found: error
