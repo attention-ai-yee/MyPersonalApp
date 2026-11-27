@@ -1,0 +1,424 @@
+"""Swappable Brain abstraction (Section 6.5) + AgyBrain implementation."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import subprocess
+import uuid
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Dict, List, Optional
+
+from agent.config import HOME_DIR, TMP_DIR
+
+ROUTE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "action": {"enum": ["reply", "new_task", "add_to_task", "ask_user"]},
+        "reply": {"type": "string"},
+        "project": {"type": "string"},
+        "task_id": {"type": "string"},
+        "task_title": {"type": "string"},
+        "task_prompt": {"type": "string"},
+    },
+    "required": ["action"],
+}
+
+ROUTE_SCHEMA_FILE = TMP_DIR / "route-schema.json"
+
+
+def _win_no_window() -> int:
+    return getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+
+
+@dataclass
+class RouteDecision:
+    action: str
+    reply: str = ""
+    project: str = ""
+    task_id: str = ""
+    task_title: str = ""
+    task_prompt: str = ""
+    conversation_id: Optional[str] = None
+
+
+@dataclass
+class TaskTurnResult:
+    status: str  # SUCCESS | ERROR | CANCELED | SOFT_DENIED
+    response: str = ""
+    error: str = ""
+    conversation_id: Optional[str] = None
+    denied_tool: str = ""
+    denied_detail: str = ""
+    allow_rule: str = ""
+    usage: Dict[str, Any] = field(default_factory=dict)
+
+
+class Brain(ABC):
+    @abstractmethod
+    async def get_version(self) -> str:
+        ...
+
+    @abstractmethod
+    async def route(
+        self,
+        *,
+        memory_text: str,
+        projects: Dict[str, str],
+        active_tasks: List[Dict[str, Any]],
+        recent_messages: List[Dict[str, Any]],
+        message: str,
+        conversation_id: Optional[str],
+    ) -> RouteDecision:
+        ...
+
+    @abstractmethod
+    async def run_task_turn(
+        self,
+        *,
+        project_path: str,
+        prompt: str,
+        conversation_id: Optional[str],
+        allow_rules: Optional[List[str]],
+        on_step: Callable[[str], Awaitable[None]],
+        on_init: Callable[[str], Awaitable[None]],
+        on_pid: Callable[[Optional[int]], None],
+    ) -> TaskTurnResult:
+        ...
+
+    @abstractmethod
+    async def cancel_pid(self, pid: Optional[int]) -> None:
+        ...
+
+
+class AgyBrain(Brain):
+    def __init__(self, agy_bin: str, default_model: str = "gemini-3.8-flash-medium") -> None:
+        self.agy_bin = agy_bin
+        self.default_model = default_model
+
+    async def get_version(self) -> str:
+        if not Path(self.agy_bin).exists():
+            return "missing"
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                self.agy_bin,
+                "--version",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                creationflags=_win_no_window(),
+            )
+            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=8)
+            return stdout.decode("utf-8", "ignore").strip() or "installed"
+        except Exception:
+            return "unknown"
+
+    def _ensure_route_schema_file(self) -> Path:
+        TMP_DIR.mkdir(parents=True, exist_ok=True)
+        ROUTE_SCHEMA_FILE.write_text(json.dumps(ROUTE_SCHEMA, indent=2), encoding="utf-8")
+        return ROUTE_SCHEMA_FILE
+
+    async def route(
+        self,
+        *,
+        memory_text: str,
+        projects: Dict[str, str],
+        active_tasks: List[Dict[str, Any]],
+        recent_messages: List[Dict[str, Any]],
+        message: str,
+        conversation_id: Optional[str],
+    ) -> RouteDecision:
+        schema_path = self._ensure_route_schema_file()
+        proj_list = "\n".join(f"- {name}: {path}" for name, path in projects.items()) or "（无）"
+        tasks_list = (
+            "\n".join(
+                f"- id={t['id']} | state={t['state']} | project={t['project']} | title={t['title']}"
+                for t in active_tasks
+            )
+            or "（无进行中任务）"
+        )
+        recent_ctx = (
+            "\n".join(f"{m['role']}: {m['text'][:160]}" for m in recent_messages[-6:])
+            or "（无）"
+        )
+
+        prompt = (
+            "你是用户的个人 Agent 路由大脑，当前运行在无项目代码的 home 目录。\n"
+            "【重要约束】严禁调用任何工具（包括 read/list/run_command 等），只能直接分析并返回符合 JSON Schema 的结构化判断。\n\n"
+            "决策规则：\n"
+            "1. action='reply'：普通聊天、问答、咨询、确认信息，直接填写 reply 回复用户。\n"
+            "2. action='new_task'：用户要求在某个白名单项目里查看代码、修改文件、修复问题、跑测试或执行项目任务。必须填写 project（精确等于白名单项目名）、task_title（简短中文标题）、task_prompt（给执行 Agent 的清晰完整任务指令）、reply（简短告知用户已开任务）。\n"
+            "3. action='add_to_task'：用户在给某个进行中/待审批的任务补充要求或追问。必须填写 task_id、task_prompt、reply。\n"
+            "4. action='ask_user'：用户想做某件项目相关任务，但未指明项目且上下文无法推断时，填写 reply 反问用户。\n\n"
+            f"=== 记忆 (memory.md) ===\n{memory_text[:2500]}\n\n"
+            f"=== 项目白名单 ===\n{proj_list}\n\n"
+            f"=== 进行中/待处理任务 ===\n{tasks_list}\n\n"
+            f"=== 最近对话 ===\n{recent_ctx}\n\n"
+            f"=== 用户最新消息 ===\n{message}\n"
+        )
+
+        args = [
+            "-p",
+            prompt,
+            "--output-format",
+            "json",
+            "--json-schema",
+            str(schema_path),
+            "--model",
+            self.default_model,
+            "--disable-slash-commands",
+        ]
+        if conversation_id:
+            args.extend(["--conversation", conversation_id])
+
+        proc = await asyncio.create_subprocess_exec(
+            self.agy_bin,
+            *args,
+            cwd=str(HOME_DIR),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            creationflags=_win_no_window(),
+        )
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=120)
+        raw_out = stdout.decode("utf-8", "ignore").strip()
+        raw_err = stderr.decode("utf-8", "ignore").strip()
+
+        parsed: Dict[str, Any] = {}
+        if raw_out:
+            try:
+                parsed = json.loads(raw_out)
+            except json.JSONDecodeError:
+                # Try last line if extra stdout lines appeared
+                for line in reversed(raw_out.splitlines()):
+                    line = line.strip()
+                    if line.startswith("{"):
+                        try:
+                            parsed = json.loads(line)
+                            break
+                        except Exception:
+                            pass
+
+        conv_out = parsed.get("conversation_id") or conversation_id
+        struct = parsed.get("structured_output")
+        if not isinstance(struct, dict):
+            resp_str = str(parsed.get("response") or "").strip()
+            if resp_str:
+                try:
+                    struct = json.loads(resp_str)
+                except Exception:
+                    struct = {"action": "reply", "reply": resp_str}
+            else:
+                fallback_msg = raw_err or "大脑未能生成有效回复，请重试。"
+                struct = {"action": "reply", "reply": fallback_msg}
+
+        return RouteDecision(
+            action=str(struct.get("action") or "reply"),
+            reply=str(struct.get("reply") or ""),
+            project=str(struct.get("project") or ""),
+            task_id=str(struct.get("task_id") or ""),
+            task_title=str(struct.get("task_title") or ""),
+            task_prompt=str(struct.get("task_prompt") or ""),
+            conversation_id=conv_out,
+        )
+
+    @staticmethod
+    def _extract_allow_rule(tool_name: str, params: Dict[str, Any]) -> tuple[str, str]:
+        if tool_name == "run_command" and isinstance(params.get("CommandLine"), str):
+            cmd = params["CommandLine"].strip()
+            return f"command({cmd})", f"执行终端命令：{cmd}"
+        if tool_name in {"write_to_file", "replace_file_content", "multi_replace_file_content", "sed_file"}:
+            target = params.get("TargetFile") or params.get("Path") or params.get("path") or ""
+            return f"write_file({target})" if target else f"{tool_name}(*)", f"修改文件：{target or tool_name}"
+        return f"{tool_name}(*)", f"调用工具 {tool_name}: {json.dumps(params, ensure_ascii=False)[:180]}"
+
+    async def run_task_turn(
+        self,
+        *,
+        project_path: str,
+        prompt: str,
+        conversation_id: Optional[str],
+        allow_rules: Optional[List[str]],
+        on_step: Callable[[str], Awaitable[None]],
+        on_init: Callable[[str], Awaitable[None]],
+        on_pid: Callable[[Optional[int]], None],
+    ) -> TaskTurnResult:
+        temp_settings_path: Optional[Path] = None
+        try:
+            args = [
+                "-p",
+                prompt,
+                "--output-format",
+                "stream-json",
+                "--mode",
+                "accept-edits",
+                "--model",
+                self.default_model,
+            ]
+            if conversation_id:
+                args.extend(["--conversation", conversation_id])
+
+            if allow_rules:
+                TMP_DIR.mkdir(parents=True, exist_ok=True)
+                temp_settings_path = TMP_DIR / f"settings-{uuid.uuid4().hex[:10]}.json"
+                temp_settings_path.write_text(
+                    json.dumps({"permissions": {"allow": allow_rules}}, ensure_ascii=False),
+                    encoding="utf-8",
+                )
+                args.extend(["--settings", str(temp_settings_path)])
+
+            proc = await asyncio.create_subprocess_exec(
+                self.agy_bin,
+                *args,
+                cwd=project_path,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                limit=4 * 1024 * 1024,
+                creationflags=_win_no_window(),
+            )
+            on_pid(proc.pid)
+
+            conv_id = conversation_id
+            text_buf = ""
+            final_status = "SUCCESS"
+            final_error = ""
+            final_usage: Dict[str, Any] = {}
+            denied_tool = ""
+            denied_detail = ""
+            allow_rule = ""
+            saw_denied_actions = False
+
+            async def _read_stdout() -> None:
+                nonlocal conv_id, text_buf, final_status, final_error, final_usage
+                nonlocal denied_tool, denied_detail, allow_rule, saw_denied_actions
+                assert proc.stdout is not None
+                while True:
+                    raw = await proc.stdout.readline()
+                    if not raw:
+                        break
+                    line = raw.decode("utf-8", "ignore").strip()
+                    if not line:
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+
+                    ev = obj.get("event")
+                    if ev == "init":
+                        cid = obj.get("conversation_id")
+                        if cid:
+                            conv_id = cid
+                            await on_init(cid)
+                    elif ev == "step_update":
+                        su = obj.get("step_update") or {}
+                        if su.get("conversation_id") and not conv_id:
+                            conv_id = su["conversation_id"]
+                            await on_init(conv_id)
+                        stype = su.get("step_type")
+                        if stype == "agent_response" and isinstance(su.get("text_delta"), str):
+                            text_buf += su["text_delta"]
+                        elif stype == "tool":
+                            tname = str(su.get("tool_name") or (su.get("tool_info") or {}).get("name") or "tool")
+                            state = str(su.get("state") or "ACTIVE")
+                            tinfo = su.get("tool_info") or {}
+                            params = tinfo.get("parameters") or {}
+                            err_obj = tinfo.get("error") or {}
+                            err_msg = str(err_obj.get("message") or "")
+
+                            if state == "ACTIVE":
+                                summary = f"调用 {tname}"
+                                if isinstance(params.get("CommandLine"), str):
+                                    summary += f": {params['CommandLine'][:80]}"
+                                await on_step(summary)
+                            elif state == "DONE":
+                                dur = su.get("duration_seconds")
+                                dur_txt = f" ({dur:.1f}s)" if isinstance(dur, (int, float)) else ""
+                                await on_step(f"完成 {tname}{dur_txt}")
+                            elif state == "ERROR":
+                                await on_step(f"受限/失败 {tname}: {err_msg[:100]}")
+                                if "permission" in err_msg.lower() or "denied" in err_msg.lower():
+                                    denied_tool = tname
+                                    allow_rule, denied_detail = self._extract_allow_rule(tname, params)
+                    elif ev == "result":
+                        res = obj.get("result") or {}
+                        if res.get("conversation_id"):
+                            conv_id = res["conversation_id"]
+                        if isinstance(res.get("response"), str) and res["response"].strip():
+                            text_buf = res["response"].strip()
+                        final_status = str(res.get("status") or "SUCCESS")
+                        final_error = str(res.get("error") or "")
+                        final_usage = res.get("usage") or {}
+                        if res.get("denied_actions"):
+                            saw_denied_actions = True
+                            if not denied_tool:
+                                da = res["denied_actions"][0]
+                                denied_tool = str(da.get("action") or da.get("display_name") or "tool")
+                                denied_detail = f"操作被无头模式安全规则拦截：{denied_tool}"
+
+            stderr_lines: List[str] = []
+
+            async def _read_stderr() -> None:
+                assert proc.stderr is not None
+                while True:
+                    raw = await proc.stderr.readline()
+                    if not raw:
+                        break
+                    line = raw.decode("utf-8", "ignore").strip()
+                    if line:
+                        stderr_lines.append(line)
+
+            await asyncio.gather(_read_stdout(), _read_stderr())
+            rc = await proc.wait()
+            on_pid(None)
+
+            if saw_denied_actions or (denied_tool and allow_rule):
+                return TaskTurnResult(
+                    status="SOFT_DENIED",
+                    response=text_buf.strip(),
+                    conversation_id=conv_id,
+                    denied_tool=denied_tool,
+                    denied_detail=denied_detail or "\n".join(stderr_lines[-3:]),
+                    allow_rule=allow_rule,
+                    usage=final_usage,
+                )
+
+            if rc != 0 and final_status == "SUCCESS":
+                final_status = "ERROR"
+                final_error = final_error or "\n".join(stderr_lines[-4:]) or f"agy 进程退出码 {rc}"
+
+            return TaskTurnResult(
+                status=final_status,
+                response=text_buf.strip(),
+                error=final_error,
+                conversation_id=conv_id,
+                usage=final_usage,
+            )
+        finally:
+            if temp_settings_path and temp_settings_path.exists():
+                try:
+                    temp_settings_path.unlink()
+                except Exception:
+                    pass
+
+    async def cancel_pid(self, pid: Optional[int]) -> None:
+        if not pid:
+            return
+        if os.name == "nt":
+            proc = await asyncio.create_subprocess_exec(
+                "taskkill",
+                "/PID",
+                str(pid),
+                "/T",
+                "/F",
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+                creationflags=_win_no_window(),
+            )
+            await proc.wait()
+        else:
+            try:
+                os.kill(pid, 15)
+            except OSError:
+                pass

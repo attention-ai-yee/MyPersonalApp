@@ -1,0 +1,9 @@
+{
+  "name": "个人 Agent 工作台",
+  "short_name": "Agent工作台",
+  "start_url": ".",
+  "display": "standalone",
+  "background_color": "#0D0D0F",
+  "theme_color": "#0A84FF",
+  "icons": []
+}

@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <title>个人 Agent 工作台</title>
+  <style>
+    :root {
+      --bg: #0d0d0f; --card: #18181c; --border: #2a2a30; --text: #f3f4f6;
+      --muted: #9ca3af; --accent: #0a84ff; --ok: #22c55e; --warn: #f59e0b; --bad: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif; background: var(--bg); color: var(--text); }
+    .app { max-width: 780px; margin: 0 auto; min-height: 100dvh; display: flex; flex-direction: column; padding-bottom: 84px; }
+    header { position: sticky; top: 0; z-index: 10; background: rgba(13,13,15,0.92); backdrop-filter: blur(12px); border-bottom: 1px solid var(--border); padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .brand { font-weight: 700; font-size: 17px; display: flex; align-items: center; gap: 8px; }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+    .dot.on { background: var(--ok); }
+    .dot.paused { background: var(--warn); }
+    .tabs { display: flex; gap: 6px; padding: 8px 16px; border-bottom: 1px solid var(--border); overflow-x: auto; }
+    .tab { border: 1px solid var(--border); background: var(--card); color: var(--muted); padding: 6px 12px; border-radius: 999px; font-size: 13px; font-weight: 600; cursor: pointer; }
+    .tab.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+    main { flex: 1; padding: 14px 16px; display: flex; flex-direction: column; gap: 14px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .title { font-size: 15px; font-weight: 700; }
+    .sub { font-size: 12px; color: var(--muted); line-height: 1.5; }
+    .pill { font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 999px; background: #26262d; }
+    .pill.running { color: var(--accent); } .pill.completed { color: var(--ok); }
+    .pill.waiting_approval { color: var(--warn); } .pill.failed, .pill.canceled { color: var(--bad); }
+    .btn { border: 0; border-radius: 10px; padding: 8px 12px; font-size: 13px; font-weight: 600; cursor: pointer; background: var(--accent); color: #fff; }
+    .btn.sec { background: #26262d; color: var(--text); }
+    .btn.bad { background: rgba(239,68,68,0.18); color: var(--bad); }
+    .btn.ok { background: rgba(34,197,94,0.2); color: var(--ok); }
+    .msg-list { display: flex; flex-direction: column; gap: 10px; }
+    .msg { padding: 10px 14px; border-radius: 16px; max-width: 86%; line-height: 1.5; font-size: 15px; white-space: pre-wrap; word-break: break-word; }
+    .msg.user { align-self: flex-end; background: #2a2a32; border-bottom-right-radius: 4px; }
+    .msg.agent { align-self: flex-start; background: transparent; padding-left: 2px; max-width: 100%; }
+    .composer { position: fixed; bottom: 0; left: 0; right: 0; background: rgba(13,13,15,0.94); border-top: 1px solid var(--border); padding: 10px 14px calc(10px + env(safe-area-inset-bottom)); }
+    .composer-inner { max-width: 780px; margin: 0 auto; display: flex; gap: 8px; align-items: flex-end; }
+    textarea, input { width: 100%; background: var(--card); color: var(--text); border: 1px solid var(--border); border-radius: 14px; padding: 10px 12px; font-size: 15px; font-family: inherit; }
+    textarea { min-height: 42px; max-height: 110px; resize: none; }
+    .hidden { display: none !important; }
+    .step { font-size: 12px; color: var(--muted); border-left: 2px solid var(--border); padding-left: 8px; margin-top: 4px; }
+  </style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand"><span id="dot" class="dot"></span><span id="statusText">未登录</span></div>
+    <div class="row">
+      <button id="panicBtn" class="btn bad hidden" onclick="togglePanic()">急停</button>
+      <button class="btn sec" onclick="promptToken()">Token</button>
+    </div>
+  </header>
+  <div class="tabs">
+    <button class="tab active" data-view="chat" onclick="switchView('chat')">对话</button>
+    <button class="tab" data-view="workbench" onclick="switchView('workbench')">工作台</button>
+    <button class="tab" data-view="memory" onclick="switchView('memory')">记忆</button>
+  </div>
+
+  <main>
+    <div id="authCard" class="card hidden">
+      <div class="title">连接个人 Agent</div>
+      <div class="sub">输入服务端配对 Token（保存在本地浏览器，不上传第三方）。</div>
+      <input id="tokenInput" type="password" placeholder="agent_..." />
+      <button class="btn" onclick="saveToken()">连接工作台</button>
+    </div>
+
+    <section id="view-chat" class="msg-list"></section>
+
+    <section id="view-workbench" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
+      <div class="card">
+        <div class="row"><span class="title">待你处理</span><span id="aprCount" class="pill">0</span></div>
+        <div id="approvalsBox" class="sub">暂无待处理项</div>
+      </div>
+      <div class="card">
+        <div class="row"><span class="title">任务队列</span><span id="taskCount" class="pill">0</span></div>
+        <div id="tasksBox" class="sub">暂无任务</div>
+      </div>
+      <div class="card">
+        <div class="title">动态</div>
+        <div id="feedBox" class="sub">暂无动态</div>
+      </div>
+    </section>
+
+    <section id="view-memory" class="hidden">
+      <div class="card">
+        <div class="row"><span class="title">memory.md</span><button class="btn" onclick="saveMemory()">保存</button></div>
+        <textarea id="memoryInput" style="min-height:260px;max-height:none;font-family:monospace;font-size:13px;"></textarea>
+      </div>
+    </section>
+
+    <div id="taskModal" class="card hidden">
+      <div class="row"><span id="tdTitle" class="title"></span><button class="btn sec" onclick="closeTaskDetail()">关闭</button></div>
+      <div id="tdMeta" class="sub"></div>
+      <div id="tdSteps"></div>
+      <div id="tdResult" class="sub"></div>
+      <div class="row">
+        <input id="tdFollowup" placeholder="给这个任务补充要求..." />
+        <button class="btn" onclick="sendFollowup()">发送</button>
+        <button class="btn bad" onclick="cancelCurrentTask()">叫停</button>
+      </div>
+    </div>
+  </main>
+
+  <div class="composer">
+    <div class="composer-inner">
+      <textarea id="chatInput" rows="1" placeholder="跟个人 Agent 说句话…"></textarea>
+      <button class="btn" onclick="sendChat()">发送</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const BASE = window.location.pathname.replace(/\/+$/, '');
+let TOKEN = localStorage.getItem('agent_token') || '';
+let CURRENT_VIEW = 'chat';
+let CURRENT_TASK_ID = null;
+let STATUS = null;
+let WS = null;
+
+function apiUrl(p) { return `${BASE}${p}`; }
+async function api(p, opts = {}) {
+  const res = await fetch(apiUrl(p), {
+    ...opts,
+    headers: { 'Authorization': `Bearer ${TOKEN}`, 'Content-Type': 'application/json', ...(opts.headers || {}) }
+  });
+  if (res.status === 401) { showAuth(true); throw new Error('Token 无效'); }
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.detail || '请求失败');
+  return data;
+}
+function showAuth(v) { document.getElementById('authCard').classList.toggle('hidden', !v); }
+function promptToken() { showAuth(true); document.getElementById('tokenInput').value = TOKEN; }
+async function saveToken() {
+  TOKEN = document.getElementById('tokenInput').value.trim();
+  localStorage.setItem('agent_token', TOKEN);
+  showAuth(false);
+  await boot();
+}
+function switchView(v) {
+  CURRENT_VIEW = v;
+  document.querySelectorAll('.tab').forEach(el => el.classList.toggle('active', el.dataset.view === v));
+  ['chat', 'workbench', 'memory'].forEach(k => document.getElementById(`view-${k}`).classList.toggle('hidden', k !== v));
+  if (v === 'memory') loadMemory();
+  if (v === 'workbench') loadWorkbench();
+}
+async function loadStatus() {
+  STATUS = await api('/api/status');
+  const dot = document.getElementById('dot');
+  const pb = document.getElementById('panicBtn');
+  pb.classList.remove('hidden');
+  if (STATUS.paused) {
+    dot.className = 'dot paused';
+    document.getElementById('statusText').textContent = '已急停暂停';
+    pb.textContent = '恢复';
+  } else {
+    dot.className = 'dot on';
+    document.getElementById('statusText').textContent = `Agent 在线 · 运行 ${STATUS.running_tasks} · 排队 ${STATUS.queued_tasks}`;
+    pb.textContent = '急停';
+  }
+}
+async function loadChat() {
+  const data = await api('/api/chat?limit=60');
+  const box = document.getElementById('view-chat');
+  box.innerHTML = '';
+  for (const m of data.messages) {
+    const div = document.createElement('div');
+    div.className = `msg ${m.role}`;
+    div.textContent = m.text;
+    if (m.task_id) {
+      const btn = document.createElement('button');
+      btn.className = 'btn sec';
+      btn.style.marginTop = '8px';
+      btn.style.display = 'block';
+      btn.textContent = `查看任务 ${m.task_id}`;
+      btn.onclick = () => openTaskDetail(m.task_id);
+      div.appendChild(btn);
+    }
+    box.appendChild(div);
+  }
+  window.scrollTo(0, document.body.scrollHeight);
+}
+async function sendChat() {
+  const inp = document.getElementById('chatInput');
+  const text = inp.value.trim();
+  if (!text) return;
+  inp.value = '';
+  inp.blur();
+  await api('/api/chat', { method: 'POST', body: JSON.stringify({ text }) });
+  await Promise.all([loadChat(), loadWorkbench(), loadStatus()]);
+}
+async function loadWorkbench() {
+  const [aprs, tasks, feed] = await Promise.all([api('/api/approvals'), api('/api/tasks'), api('/api/feed')]);
+  document.getElementById('aprCount').textContent = aprs.approvals.length;
+  document.getElementById('approvalsBox').innerHTML = aprs.approvals.length === 0 ? '暂无待处理项' : aprs.approvals.map(a =>
+    `<div style="padding:8px 0;border-bottom:1px solid var(--border)">
+      <div class="title">${escapeHtml(a.tool)}</div>
+      <div class="sub">${escapeHtml(a.detail)}</div>
+      <div class="row" style="margin-top:8px;justify-content:flex-start">
+        <button class="btn ok" onclick="resolveApr('${a.id}','approve')">同意</button>
+        <button class="btn bad" onclick="resolveApr('${a.id}','deny')">拒绝</button>
+      </div>
+    </div>`).join('');
+  document.getElementById('taskCount').textContent = tasks.tasks.length;
+  document.getElementById('tasksBox').innerHTML = tasks.tasks.length === 0 ? '暂无任务' : tasks.tasks.map(t =>
+    `<div onclick="openTaskDetail('${t.id}')" style="cursor:pointer;padding:8px 0;border-bottom:1px solid var(--border)">
+      <div class="row"><span class="title">${escapeHtml(t.title)}</span><span class="pill ${t.state}">${t.state}</span></div>
+      <div class="sub">${escapeHtml(t.project)} · ${t.id}</div>
+    </div>`).join('');
+  document.getElementById('feedBox').innerHTML = feed.feed.length === 0 ? '暂无动态' : feed.feed.slice(0, 20).map(f =>
+    `<div style="padding:6px 0;border-bottom:1px solid var(--border)"><div class="title" style="font-size:13px">${escapeHtml(f.title)}</div><div class="sub">${escapeHtml(f.body)}</div></div>`).join('');
+}
+async function resolveApr(id, decision) {
+  await api(`/api/approvals/${id}`, { method: 'POST', body: JSON.stringify({ decision }) });
+  await Promise.all([loadWorkbench(), loadStatus()]);
+}
+async function openTaskDetail(id) {
+  CURRENT_TASK_ID = id;
+  const d = await api(`/api/tasks/${id}`);
+  document.getElementById('taskModal').classList.remove('hidden');
+  document.getElementById('tdTitle').textContent = `${d.task.title} (${d.task.state})`;
+  document.getElementById('tdMeta').textContent = `${d.task.project} · ${d.task.id}`;
+  document.getElementById('tdSteps').innerHTML = d.steps.map(s => `<div class="step">#${s.seq} ${escapeHtml(s.text)}</div>`).join('') || '<div class="sub">等待执行…</div>';
+  document.getElementById('tdResult').textContent = d.task.result_summary ? `结果：${d.task.result_summary}` : '';
+}
+function closeTaskDetail() { CURRENT_TASK_ID = null; document.getElementById('taskModal').classList.add('hidden'); }
+async function sendFollowup() {
+  if (!CURRENT_TASK_ID) return;
+  const inp = document.getElementById('tdFollowup');
+  if (!inp.value.trim()) return;
+  await api(`/api/tasks/${CURRENT_TASK_ID}/message`, { method: 'POST', body: JSON.stringify({ text: inp.value.trim() }) });
+  inp.value = '';
+  await openTaskDetail(CURRENT_TASK_ID);
+}
+async function cancelCurrentTask() {
+  if (!CURRENT_TASK_ID) return;
+  await api(`/api/tasks/${CURRENT_TASK_ID}/cancel`, { method: 'POST' });
+  await Promise.all([openTaskDetail(CURRENT_TASK_ID), loadWorkbench(), loadStatus()]);
+}
+async function loadMemory() {
+  const d = await api('/api/memory');
+  document.getElementById('memoryInput').value = d.content || '';
+}
+async function saveMemory() {
+  await api('/api/memory', { method: 'PUT', body: JSON.stringify({ content: document.getElementById('memoryInput').value }) });
+  alert('记忆已保存');
+}
+async function togglePanic() {
+  if (STATUS?.paused) { await api('/api/panic/resume', { method: 'POST' }); }
+  else if (confirm('确认急停所有进行中的 agy 任务并暂停接新任务？')) { await api('/api/panic', { method: 'POST' }); }
+  await Promise.all([loadStatus(), loadWorkbench()]);
+}
+function connectWs() {
+  if (WS) WS.close();
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  WS = new WebSocket(`${proto}//${location.host}${BASE}/ws?token=${encodeURIComponent(TOKEN)}`);
+  WS.onmessage = () => {
+    loadStatus().catch(() => {});
+    if (CURRENT_VIEW === 'chat') loadChat().catch(() => {});
+    if (CURRENT_VIEW === 'workbench') loadWorkbench().catch(() => {});
+    if (CURRENT_TASK_ID) openTaskDetail(CURRENT_TASK_ID).catch(() => {});
+  };
+  WS.onclose = () => setTimeout(connectWs, 3000);
+}
+function escapeHtml(s) { return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+async function boot() {
+  if (!TOKEN) { showAuth(true); return; }
+  await Promise.all([loadStatus(), loadChat(), loadWorkbench()]);
+  connectWs();
+}
+boot().catch(() => {});
+</script>
+</body>
+</html>

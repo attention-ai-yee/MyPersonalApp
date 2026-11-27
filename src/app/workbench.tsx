@@ -1,0 +1,735 @@
+import { useFocusEffect } from 'expo-router';
+import { useCallback, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  Keyboard,
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { BottomTabInset, Fonts, MaxContentWidth, Spacing } from '@/constants/theme';
+import {
+  cancelAgentTask,
+  connectAgentWebSocket,
+  fetchAgentStatus,
+  getAgentMemory,
+  getAgentTaskDetail,
+  listAgentApprovals,
+  listAgentFeed,
+  listAgentTasks,
+  panicAgent,
+  resolveAgentApproval,
+  resumeAgent,
+  saveAgentMemory,
+  sendAgentTaskFollowup,
+  type AgentApproval,
+  type AgentFeedItem,
+  type AgentStatus,
+  type AgentTask,
+  type AgentTaskStep,
+} from '@/db/agent-client';
+import { loadBridgeConfig, type BridgeConfig } from '@/db/bridge-client';
+import { useTheme } from '@/hooks/use-theme';
+
+function stateMeta(state: string) {
+  switch (state) {
+    case 'running':
+      return { label: '运行中', tone: 'accent' as const };
+    case 'queued':
+      return { label: '排队中', tone: 'warning' as const };
+    case 'waiting_approval':
+      return { label: '等你确认', tone: 'warning' as const };
+    case 'completed':
+      return { label: '已完成', tone: 'success' as const };
+    case 'failed':
+      return { label: '失败', tone: 'danger' as const };
+    case 'canceled':
+      return { label: '已取消', tone: 'muted' as const };
+    default:
+      return { label: state, tone: 'muted' as const };
+  }
+}
+
+function formatTime(iso?: string | null): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+export default function WorkbenchScreen() {
+  const theme = useTheme();
+  const insets = useSafeAreaInsets();
+  const cfgRef = useRef<BridgeConfig | null>(null);
+
+  const [configured, setConfigured] = useState(true);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [errMsg, setErrMsg] = useState<string | null>(null);
+
+  const [status, setStatus] = useState<AgentStatus | null>(null);
+  const [approvals, setApprovals] = useState<AgentApproval[]>([]);
+  const [tasks, setTasks] = useState<AgentTask[]>([]);
+  const [feed, setFeed] = useState<AgentFeedItem[]>([]);
+
+  const [detailVisible, setDetailVisible] = useState(false);
+  const [detailTask, setDetailTask] = useState<AgentTask | null>(null);
+  const [detailSteps, setDetailSteps] = useState<AgentTaskStep[]>([]);
+  const [detailApprovals, setDetailApprovals] = useState<AgentApproval[]>([]);
+  const [followupInput, setFollowupInput] = useState('');
+  const [detailBusy, setDetailBusy] = useState(false);
+
+  const [memoryVisible, setMemoryVisible] = useState(false);
+  const [memoryText, setMemoryText] = useState('');
+  const [memorySaving, setMemorySaving] = useState(false);
+
+  const loadAll = useCallback(async (cfgOverride?: BridgeConfig) => {
+    const cfg = cfgOverride ?? (await loadBridgeConfig());
+    cfgRef.current = cfg;
+    if (!cfg.url || !cfg.token) {
+      setConfigured(false);
+      setLoading(false);
+      setRefreshing(false);
+      return;
+    }
+    setConfigured(true);
+    try {
+      const [st, aprs, tks, fd] = await Promise.all([
+        fetchAgentStatus(cfg),
+        listAgentApprovals(cfg, 'pending'),
+        listAgentTasks(cfg),
+        listAgentFeed(cfg),
+      ]);
+      setStatus(st);
+      setApprovals(aprs);
+      setTasks(tks);
+      setFeed(fd);
+      setErrMsg(null);
+    } catch (err) {
+      setErrMsg(err instanceof Error ? err.message : '连接工作台失败');
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
+
+  const openTaskDetail = useCallback(async (taskId: string) => {
+    const cfg = cfgRef.current;
+    if (!cfg) return;
+    setDetailVisible(true);
+    setDetailBusy(true);
+    try {
+      const res = await getAgentTaskDetail(cfg, taskId);
+      setDetailTask(res.task);
+      setDetailSteps(res.steps);
+      setDetailApprovals(res.approvals.filter((a) => a.state === 'pending'));
+    } catch (err) {
+      Alert.alert('读取任务失败', err instanceof Error ? err.message : '未知错误');
+    } finally {
+      setDetailBusy(false);
+    }
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      let disconnectWs: (() => void) | null = null;
+      let cancelled = false;
+
+      void (async () => {
+        const cfg = await loadBridgeConfig();
+        if (cancelled) return;
+        await loadAll(cfg);
+        if (cfg.url && cfg.token && !cancelled) {
+          disconnectWs = connectAgentWebSocket(cfg, () => {
+            void loadAll(cfg);
+            if (detailTask?.id) {
+              void getAgentTaskDetail(cfg, detailTask.id)
+                .then((res) => {
+                  setDetailTask(res.task);
+                  setDetailSteps(res.steps);
+                  setDetailApprovals(res.approvals.filter((a) => a.state === 'pending'));
+                })
+                .catch(() => {});
+            }
+          });
+        }
+      })();
+
+      return () => {
+        cancelled = true;
+        disconnectWs?.();
+      };
+    }, [detailTask?.id, loadAll])
+  );
+
+  const handleResolveApproval = async (apr: AgentApproval, decision: string) => {
+    const cfg = cfgRef.current;
+    if (!cfg) return;
+    try {
+      await resolveAgentApproval(cfg, apr.id, decision);
+      await loadAll(cfg);
+      if (detailVisible && detailTask?.id) {
+        await openTaskDetail(detailTask.id);
+      }
+    } catch (err) {
+      Alert.alert('审批操作失败', err instanceof Error ? err.message : '未知错误');
+    }
+  };
+
+  const handleOpenMemory = async () => {
+    const cfg = cfgRef.current;
+    if (!cfg?.url || !cfg.token) return;
+    Keyboard.dismiss();
+    try {
+      const content = await getAgentMemory(cfg);
+      setMemoryText(content);
+      setMemoryVisible(true);
+    } catch (err) {
+      Alert.alert('读取记忆失败', err instanceof Error ? err.message : '未知错误');
+    }
+  };
+
+  const handleSaveMemory = async () => {
+    const cfg = cfgRef.current;
+    if (!cfg) return;
+    Keyboard.dismiss();
+    setMemorySaving(true);
+    try {
+      await saveAgentMemory(cfg, memoryText);
+      setMemoryVisible(false);
+    } catch (err) {
+      Alert.alert('保存记忆失败', err instanceof Error ? err.message : '未知错误');
+    } finally {
+      setMemorySaving(false);
+    }
+  };
+
+  const handleTogglePanic = () => {
+    const cfg = cfgRef.current;
+    if (!cfg) return;
+    if (status?.paused) {
+      void resumeAgent(cfg).then(() => loadAll(cfg));
+      return;
+    }
+    Alert.alert('确认急停', '将立刻终止所有正在执行的 agy 进程并暂停接收新任务，确认继续？', [
+      { text: '取消', style: 'cancel' },
+      {
+        text: '立即急停',
+        style: 'destructive',
+        onPress: () => {
+          void panicAgent(cfg).then(() => loadAll(cfg));
+        },
+      },
+    ]);
+  };
+
+  const handleSendFollowup = async () => {
+    const cfg = cfgRef.current;
+    if (!cfg || !detailTask || !followupInput.trim()) return;
+    Keyboard.dismiss();
+    setDetailBusy(true);
+    try {
+      await sendAgentTaskFollowup(cfg, detailTask.id, followupInput.trim());
+      setFollowupInput('');
+      await openTaskDetail(detailTask.id);
+      await loadAll(cfg);
+    } catch (err) {
+      Alert.alert('发送补充失败', err instanceof Error ? err.message : '未知错误');
+    } finally {
+      setDetailBusy(false);
+    }
+  };
+
+  const handleCancelDetailTask = async () => {
+    const cfg = cfgRef.current;
+    if (!cfg || !detailTask) return;
+    setDetailBusy(true);
+    try {
+      await cancelAgentTask(cfg, detailTask.id);
+      await openTaskDetail(detailTask.id);
+      await loadAll(cfg);
+    } catch (err) {
+      Alert.alert('叫停失败', err instanceof Error ? err.message : '未知错误');
+    } finally {
+      setDetailBusy(false);
+    }
+  };
+
+  const topPad = Platform.OS === 'web' ? Spacing.six + Spacing.three : insets.top + Spacing.three;
+  const bottomPad =
+    Platform.OS === 'ios' && insets.bottom >= 60
+      ? insets.bottom + Spacing.three
+      : insets.bottom + BottomTabInset + Spacing.four;
+
+  const badgeToneColor = (tone: 'accent' | 'warning' | 'success' | 'danger' | 'muted') => {
+    if (tone === 'accent') return { bg: theme.accentSoft, fg: theme.accent };
+    if (tone === 'warning') return { bg: theme.warningSoft, fg: theme.warning };
+    if (tone === 'success') return { bg: theme.successSoft, fg: theme.success };
+    if (tone === 'danger') return { bg: theme.dangerSoft, fg: theme.danger };
+    return { bg: theme.background, fg: theme.textSecondary };
+  };
+
+  return (
+    <View style={[styles.flex, { backgroundColor: theme.background }]}>
+      <ScrollView
+        style={styles.flex}
+        keyboardDismissMode="interactive"
+        keyboardShouldPersistTaps="handled"
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => {
+              setRefreshing(true);
+              void loadAll();
+            }}
+          />
+        }
+        contentContainerStyle={[
+          styles.scrollContent,
+          { paddingTop: topPad, paddingBottom: bottomPad },
+        ]}>
+        <View style={styles.inner}>
+          {/* Status Card */}
+          <View
+            style={[
+              styles.card,
+              { backgroundColor: theme.backgroundElement, borderColor: theme.border },
+            ]}>
+            <View style={styles.rowBetween}>
+              <View style={styles.statusLeft}>
+                <View
+                  style={[
+                    styles.dot,
+                    {
+                      backgroundColor: !configured
+                        ? theme.textSecondary
+                        : status?.paused
+                          ? theme.warning
+                          : errMsg
+                            ? theme.danger
+                            : theme.success,
+                    },
+                  ]}
+                />
+                <View>
+                  <Text style={[styles.pageTitle, { color: theme.text }]}>个人工作台</Text>
+                  <Text style={[styles.subText, { color: theme.textSecondary }]}>
+                    {!configured
+                      ? '请先在「对话」页配置 Agent 连接'
+                      : errMsg
+                        ? `连接异常：${errMsg}`
+                        : status?.paused
+                          ? '已急停暂停 · 点击恢复继续派发任务'
+                          : `在线 · 运行 ${status?.running_tasks ?? 0} · 排队 ${status?.queued_tasks ?? 0} · agy ${status?.agy_version ?? ''}`}
+                  </Text>
+                </View>
+              </View>
+            </View>
+
+            {configured ? (
+              <View style={styles.actionRow}>
+                <Pressable
+                  onPress={() => void handleOpenMemory()}
+                  style={({ pressed }) => [
+                    styles.actionBtn,
+                    { backgroundColor: theme.accentSoft, opacity: pressed ? 0.75 : 1 },
+                  ]}>
+                  <Text style={[styles.actionBtnText, { color: theme.accent }]}>
+                    编辑记忆 (memory.md)
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={handleTogglePanic}
+                  style={({ pressed }) => [
+                    styles.actionBtn,
+                    {
+                      backgroundColor: status?.paused ? theme.successSoft : theme.dangerSoft,
+                      opacity: pressed ? 0.75 : 1,
+                    },
+                  ]}>
+                  <Text
+                    style={[
+                      styles.actionBtnText,
+                      { color: status?.paused ? theme.success : theme.danger },
+                    ]}>
+                    {status?.paused ? '恢复运行' : '全局急停'}
+                  </Text>
+                </Pressable>
+              </View>
+            ) : null}
+          </View>
+
+          {loading ? (
+            <ActivityIndicator color={theme.accent} style={{ marginVertical: 20 }} />
+          ) : null}
+
+          {/* Pending Approvals */}
+          <View
+            style={[
+              styles.card,
+              { backgroundColor: theme.backgroundElement, borderColor: theme.border },
+            ]}>
+            <View style={styles.rowBetween}>
+              <Text style={[styles.sectionTitle, { color: theme.text }]}>待你处理</Text>
+              <Text style={[styles.countBadge, { color: theme.warning }]}>{approvals.length}</Text>
+            </View>
+            {approvals.length === 0 ? (
+              <Text style={[styles.subText, { color: theme.textSecondary }]}>
+                暂无需要你确认的高风险操作或提问。
+              </Text>
+            ) : (
+              approvals.map((apr) => {
+                let options: string[] | null = null;
+                if (apr.options_json) {
+                  try {
+                    const parsed = JSON.parse(apr.options_json);
+                    if (Array.isArray(parsed) && parsed.length > 0) options = parsed.map(String);
+                  } catch {
+                    options = null;
+                  }
+                }
+                return (
+                  <View
+                    key={apr.id}
+                    style={[
+                      styles.itemBox,
+                      { backgroundColor: theme.background, borderColor: theme.border },
+                    ]}>
+                    <Text style={[styles.itemTitle, { color: theme.text }]}>{apr.tool}</Text>
+                    <Text style={[styles.subText, { color: theme.textSecondary }]}>{apr.detail}</Text>
+                    <View style={styles.actionRow}>
+                      {options ? (
+                        options.map((opt) => (
+                          <Pressable
+                            key={opt}
+                            onPress={() => void handleResolveApproval(apr, opt)}
+                            style={[styles.smallBtn, { backgroundColor: theme.accentSoft }]}>
+                            <Text style={[styles.smallBtnText, { color: theme.accent }]}>{opt}</Text>
+                          </Pressable>
+                        ))
+                      ) : (
+                        <>
+                          <Pressable
+                            onPress={() => void handleResolveApproval(apr, 'approve')}
+                            style={[styles.smallBtn, { backgroundColor: theme.successSoft }]}>
+                            <Text style={[styles.smallBtnText, { color: theme.success }]}>同意放行</Text>
+                          </Pressable>
+                          <Pressable
+                            onPress={() => void handleResolveApproval(apr, 'deny')}
+                            style={[styles.smallBtn, { backgroundColor: theme.dangerSoft }]}>
+                            <Text style={[styles.smallBtnText, { color: theme.danger }]}>拒绝</Text>
+                          </Pressable>
+                        </>
+                      )}
+                    </View>
+                  </View>
+                );
+              })
+            )}
+          </View>
+
+          {/* Task Queue */}
+          <View
+            style={[
+              styles.card,
+              { backgroundColor: theme.backgroundElement, borderColor: theme.border },
+            ]}>
+            <View style={styles.rowBetween}>
+              <Text style={[styles.sectionTitle, { color: theme.text }]}>任务队列</Text>
+              <Text style={[styles.countBadge, { color: theme.accent }]}>{tasks.length}</Text>
+            </View>
+            {tasks.length === 0 ? (
+              <Text style={[styles.subText, { color: theme.textSecondary }]}>
+                暂无任务。在「对话」页直接说想让 Antigravity 干的活即可自动开单。
+              </Text>
+            ) : (
+              tasks.slice(0, 20).map((t) => {
+                const meta = stateMeta(t.state);
+                const c = badgeToneColor(meta.tone);
+                return (
+                  <Pressable
+                    key={t.id}
+                    onPress={() => void openTaskDetail(t.id)}
+                    style={({ pressed }) => [
+                      styles.itemBox,
+                      {
+                        backgroundColor: theme.background,
+                        borderColor: theme.border,
+                        opacity: pressed ? 0.75 : 1,
+                      },
+                    ]}>
+                    <View style={styles.rowBetween}>
+                      <Text style={[styles.itemTitle, { color: theme.text, flex: 1 }]} numberOfLines={1}>
+                        {t.title}
+                      </Text>
+                      <View style={[styles.pill, { backgroundColor: c.bg }]}>
+                        <Text style={[styles.pillText, { color: c.fg }]}>{meta.label}</Text>
+                      </View>
+                    </View>
+                    <Text style={[styles.subText, { color: theme.textSecondary }]} numberOfLines={1}>
+                      📁 {t.project} · {formatTime(t.updated_at)}
+                    </Text>
+                    {t.result_summary ? (
+                      <Text style={[styles.subText, { color: theme.textSecondary }]} numberOfLines={2}>
+                        {t.result_summary}
+                      </Text>
+                    ) : null}
+                  </Pressable>
+                );
+              })
+            )}
+          </View>
+
+          {/* Feed */}
+          <View
+            style={[
+              styles.card,
+              { backgroundColor: theme.backgroundElement, borderColor: theme.border },
+            ]}>
+            <Text style={[styles.sectionTitle, { color: theme.text }]}>动态</Text>
+            {feed.length === 0 ? (
+              <Text style={[styles.subText, { color: theme.textSecondary }]}>暂无动态消息。</Text>
+            ) : (
+              feed.slice(0, 20).map((f) => (
+                <View key={f.id} style={[styles.feedRow, { borderBottomColor: theme.border }]}>
+                  <View style={styles.rowBetween}>
+                    <Text style={[styles.itemTitle, { color: theme.text, flex: 1 }]} numberOfLines={1}>
+                      {f.title}
+                    </Text>
+                    <Text style={[styles.subText, { color: theme.textSecondary }]}>
+                      {formatTime(f.at)}
+                    </Text>
+                  </View>
+                  <Text style={[styles.subText, { color: theme.textSecondary }]} numberOfLines={3}>
+                    {f.body}
+                  </Text>
+                </View>
+              ))
+            )}
+          </View>
+        </View>
+      </ScrollView>
+
+      {/* Task Detail Modal */}
+      <Modal
+        visible={detailVisible}
+        animationType="slide"
+        transparent
+        onRequestClose={() => {
+          Keyboard.dismiss();
+          setDetailVisible(false);
+        }}>
+        <KeyboardAvoidingView
+          style={styles.modalBackdrop}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+          <View style={[styles.modalSheet, { backgroundColor: theme.backgroundElement }]}>
+            <View style={styles.rowBetween}>
+              <Text style={[styles.sectionTitle, { color: theme.text, flex: 1 }]} numberOfLines={1}>
+                {detailTask?.title ?? '任务详情'}
+              </Text>
+              <Pressable
+                onPress={() => {
+                  Keyboard.dismiss();
+                  setDetailVisible(false);
+                }}>
+                <Text style={[styles.linkText, { color: theme.accent }]}>关闭</Text>
+              </Pressable>
+            </View>
+
+            {detailTask ? (
+              <Text style={[styles.subText, { color: theme.textSecondary }]}>
+                📁 {detailTask.project} · 状态：{stateMeta(detailTask.state).label} · {detailTask.id}
+              </Text>
+            ) : null}
+
+            <ScrollView
+              style={styles.modalScroll}
+              keyboardDismissMode="interactive"
+              keyboardShouldPersistTaps="handled">
+              {detailBusy && detailSteps.length === 0 ? (
+                <ActivityIndicator color={theme.accent} />
+              ) : null}
+
+              {detailApprovals.map((apr) => (
+                <View
+                  key={apr.id}
+                  style={[
+                    styles.itemBox,
+                    { backgroundColor: theme.warningSoft, borderColor: theme.warning, marginBottom: 10 },
+                  ]}>
+                  <Text style={[styles.itemTitle, { color: theme.warning }]}>待审批：{apr.tool}</Text>
+                  <Text style={[styles.subText, { color: theme.text }]}>{apr.detail}</Text>
+                  <View style={styles.actionRow}>
+                    <Pressable
+                      onPress={() => void handleResolveApproval(apr, 'approve')}
+                      style={[styles.smallBtn, { backgroundColor: theme.successSoft }]}>
+                      <Text style={[styles.smallBtnText, { color: theme.success }]}>同意放行</Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => void handleResolveApproval(apr, 'deny')}
+                      style={[styles.smallBtn, { backgroundColor: theme.dangerSoft }]}>
+                      <Text style={[styles.smallBtnText, { color: theme.danger }]}>拒绝</Text>
+                    </Pressable>
+                  </View>
+                </View>
+              ))}
+
+              {detailSteps.map((s) => (
+                <View key={s.id} style={[styles.stepRow, { borderLeftColor: theme.border }]}>
+                  <Text style={[styles.subText, { color: theme.text }]}>
+                    #{s.seq} {s.text}
+                  </Text>
+                </View>
+              ))}
+
+              {detailTask?.result_summary ? (
+                <View
+                  style={[
+                    styles.itemBox,
+                    { backgroundColor: theme.background, borderColor: theme.border, marginTop: 10 },
+                  ]}>
+                  <Text style={[styles.itemTitle, { color: theme.text }]}>执行结果</Text>
+                  <Text style={[styles.subText, { color: theme.text }]} selectable>
+                    {detailTask.result_summary}
+                  </Text>
+                </View>
+              ) : null}
+            </ScrollView>
+
+            <View style={styles.followupRow}>
+              <TextInput
+                value={followupInput}
+                onChangeText={setFollowupInput}
+                placeholder="给这个任务补充要求..."
+                placeholderTextColor={theme.textSecondary}
+                style={[
+                  styles.followupInput,
+                  { color: theme.text, backgroundColor: theme.background, borderColor: theme.border },
+                ]}
+              />
+              <Pressable
+                onPress={() => void handleSendFollowup()}
+                disabled={detailBusy || !followupInput.trim()}
+                style={[styles.smallBtn, { backgroundColor: theme.accent }]}>
+                <Text style={[styles.smallBtnText, { color: '#FFFFFF' }]}>补充</Text>
+              </Pressable>
+              {detailTask && ['queued', 'running', 'waiting_approval'].includes(detailTask.state) ? (
+                <Pressable
+                  onPress={() => void handleCancelDetailTask()}
+                  style={[styles.smallBtn, { backgroundColor: theme.dangerSoft }]}>
+                  <Text style={[styles.smallBtnText, { color: theme.danger }]}>叫停</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {/* Memory Editor Modal */}
+      <Modal
+        visible={memoryVisible}
+        animationType="slide"
+        transparent
+        onRequestClose={() => {
+          Keyboard.dismiss();
+          setMemoryVisible(false);
+        }}>
+        <KeyboardAvoidingView
+          style={styles.modalBackdrop}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+          <View style={[styles.modalSheet, { backgroundColor: theme.backgroundElement }]}>
+            <View style={styles.rowBetween}>
+              <Text style={[styles.sectionTitle, { color: theme.text }]}>编辑记忆 (memory.md)</Text>
+              <Pressable
+                onPress={() => {
+                  Keyboard.dismiss();
+                  setMemoryVisible(false);
+                }}>
+                <Text style={[styles.linkText, { color: theme.accent }]}>关闭</Text>
+              </Pressable>
+            </View>
+            <TextInput
+              value={memoryText}
+              onChangeText={setMemoryText}
+              multiline
+              textAlignVertical="top"
+              style={[
+                styles.memoryInput,
+                {
+                  color: theme.text,
+                  backgroundColor: theme.background,
+                  borderColor: theme.border,
+                  fontFamily: Fonts.mono,
+                },
+              ]}
+            />
+            <Pressable
+              onPress={() => void handleSaveMemory()}
+              disabled={memorySaving}
+              style={[styles.saveBtn, { backgroundColor: theme.accent, opacity: memorySaving ? 0.7 : 1 }]}>
+              <Text style={[styles.smallBtnText, { color: '#FFFFFF' }]}>
+                {memorySaving ? '保存中...' : '保存 memory.md'}
+              </Text>
+            </Pressable>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  flex: { flex: 1 },
+  scrollContent: { alignItems: 'center', paddingHorizontal: Spacing.three },
+  inner: { width: '100%', maxWidth: MaxContentWidth, gap: Spacing.three },
+  card: {
+    borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: Spacing.three,
+    gap: 10,
+  },
+  rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  statusLeft: { flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 },
+  dot: { width: 10, height: 10, borderRadius: 5 },
+  pageTitle: { fontSize: 22, fontWeight: '700' },
+  sectionTitle: { fontSize: 16, fontWeight: '700' },
+  countBadge: { fontSize: 14, fontWeight: '700' },
+  subText: { fontSize: 13, lineHeight: 19 },
+  actionRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 4 },
+  actionBtn: { flex: 1, borderRadius: 10, paddingVertical: 10, paddingHorizontal: 12, alignItems: 'center' },
+  actionBtnText: { fontSize: 13, fontWeight: '700' },
+  itemBox: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, padding: 12, gap: 6 },
+  itemTitle: { fontSize: 14, fontWeight: '700' },
+  pill: { borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3 },
+  pillText: { fontSize: 11, fontWeight: '700' },
+  smallBtn: { borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8, alignItems: 'center', justifyContent: 'center' },
+  smallBtnText: { fontSize: 13, fontWeight: '700' },
+  feedRow: { paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth, gap: 3 },
+  modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.48)', justifyContent: 'flex-end' },
+  modalSheet: {
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    padding: Spacing.three,
+    paddingBottom: 34,
+    gap: 12,
+    maxHeight: '84%',
+  },
+  modalScroll: { maxHeight: 340 },
+  stepRow: { borderLeftWidth: 2, paddingLeft: 10, paddingVertical: 4 },
+  followupRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  followupInput: { flex: 1, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 9, fontSize: 14 },
+  memoryInput: { borderWidth: 1, borderRadius: 12, padding: 12, minHeight: 240, maxHeight: 360, fontSize: 13 },
+  saveBtn: { borderRadius: 12, paddingVertical: 13, alignItems: 'center' },
+  linkText: { fontSize: 15, fontWeight: '600' },
+});

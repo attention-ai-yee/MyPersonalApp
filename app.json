@@ -10,7 +10,7 @@
     "runtimeVersion": "1.0.0",
     "updates": {
       "enabled": true,
-      "url": "http://192.168.31.124:8787/ota/manifest",
+      "url": "http://8.153.102.156/agent/ota/manifest",
       "checkAutomatically": "ON_LOAD",
       "fallbackToCacheTimeout": 0,
       "disableAntiBrickingMeasures": true
@@ -18,12 +18,13 @@
     "ios": {
       "icon": "./assets/expo.icon",
       "bundleIdentifier": "com.attentionaiyee.mypersonalapp",
-      "buildNumber": "1",
+      "buildNumber": "2",
       "supportsTablet": false,
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
         "NSAppTransportSecurity": {
-          "NSAllowsLocalNetworking": true
+          "NSAllowsLocalNetworking": true,
+          "NSAllowsArbitraryLoads": true
         }
       }
     },

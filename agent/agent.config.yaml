@@ -1,0 +1,30 @@
+projects:
+  MyPersonalApp: G:\workbench\MyPersonalApp
+  ai-workbench: G:\workbench\ai-workbench
+  deepseek-harness: G:\workbench\deepseek-harness
+  neon-blocks: G:\workbench\neon-blocks
+  neon-spire: G:\workbench\neon-spire
+  neon-survivors: G:\workbench\neon-survivors
+  RimWorld-CleanSweep: G:\workbench\RimWorld-CleanSweep
+  RimWorld-CleanSweep-Test: G:\workbench\RimWorld-CleanSweep-Test
+  RimWorld-GravityCannon: G:\workbench\RimWorld-GravityCannon
+  RimWorld-GravityCannon-Test: G:\workbench\RimWorld-GravityCannon-Test
+  RimWorld-HelperB-Test: G:\workbench\RimWorld-HelperB-Test
+  RimWorld-Pokemon-Colony: G:\workbench\RimWorld-Pokemon-Colony
+  RimWorld-Pokemon-Test: G:\workbench\RimWorld-Pokemon-Test
+  RimWorld-SweepFrames-Test: G:\workbench\RimWorld-SweepFrames-Test
+  RimWorld-SweepSmooth-Test: G:\workbench\RimWorld-SweepSmooth-Test
+  TokyoWorld: G:\workbench\TokyoWorld
+  Workshop-Publish-2026-11-03: G:\workbench\Workshop-Publish-2026-11-03
+concurrency: 2
+default_model: gemini-3.8-flash-medium
+max_main_turns: 30
+agy_bin: C:\Users\Administrator\AppData\Local\agy\bin\agy.exe
+server:
+  host: 127.0.0.1
+  port: 8788
+push:
+  enabled: false
+  vapid_public_key: ''
+  vapid_private_key: ''
+  subject: mailto:admin@localhost

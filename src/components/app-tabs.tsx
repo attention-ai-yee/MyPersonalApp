@@ -13,10 +13,19 @@ export default function AppTabs() {
       indicatorColor={colors.accentSoft}
       labelStyle={{ selected: { color: colors.accent } }}>
       <NativeTabs.Trigger name="index">
-        <NativeTabs.Trigger.Label>遥控助手</NativeTabs.Trigger.Label>
+        <NativeTabs.Trigger.Label>对话</NativeTabs.Trigger.Label>
         <NativeTabs.Trigger.Icon
           sf="sparkles"
           src={require('@/assets/images/tabIcons/home.png')}
+          renderingMode="template"
+        />
+      </NativeTabs.Trigger>
+
+      <NativeTabs.Trigger name="workbench">
+        <NativeTabs.Trigger.Label>工作台</NativeTabs.Trigger.Label>
+        <NativeTabs.Trigger.Icon
+          sf="square.grid.2x2"
+          src={require('@/assets/images/tabIcons/explore.png')}
           renderingMode="template"
         />
       </NativeTabs.Trigger>

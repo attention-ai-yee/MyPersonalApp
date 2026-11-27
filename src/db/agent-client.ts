@@ -1,0 +1,337 @@
+import type { BridgeConfig } from '@/db/bridge-client';
+
+const DEFAULT_TIMEOUT_MS = 18000;
+const CHAT_TIMEOUT_MS = 135000;
+
+export type AgentTaskState =
+  | 'queued'
+  | 'running'
+  | 'waiting_approval'
+  | 'completed'
+  | 'failed'
+  | 'canceled';
+
+export interface AgentProject {
+  name: string;
+  path: string;
+}
+
+export interface AgentStatus {
+  ok: boolean;
+  online: boolean;
+  paused: boolean;
+  version: string;
+  agy_version: string;
+  concurrency: number;
+  running_tasks: number;
+  queued_tasks: number;
+  waiting_approval_tasks: number;
+  pending_approvals: number;
+  desktop_plugin_online: boolean;
+  projects: AgentProject[];
+}
+
+export interface AgentChatMessage {
+  id: string;
+  role: 'user' | 'agent' | string;
+  text: string;
+  route_action?: string | null;
+  task_id?: string | null;
+  at: string;
+}
+
+export interface AgentTask {
+  id: string;
+  title: string;
+  project: string;
+  prompt: string;
+  state: AgentTaskState;
+  conversation_id?: string | null;
+  result_summary?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AgentTaskStep {
+  id: number;
+  task_id: string;
+  seq: number;
+  text: string;
+  at: string;
+}
+
+export interface AgentApproval {
+  id: string;
+  task_id?: string | null;
+  tool: string;
+  detail: string;
+  allow_rule?: string | null;
+  options_json?: string | null;
+  state: 'pending' | 'approved' | 'denied' | 'timeout' | string;
+  decision?: string | null;
+  created_at: string;
+  resolved_at?: string | null;
+}
+
+export interface AgentFeedItem {
+  id: string;
+  kind: 'task' | 'file' | 'notify' | string;
+  title: string;
+  body: string;
+  ref?: string | null;
+  at: string;
+}
+
+async function requestJson<T>(
+  baseUrl: string,
+  path: string,
+  token: string,
+  options: RequestInit = {},
+  timeoutMs = DEFAULT_TIMEOUT_MS
+): Promise<T> {
+  const cleanBase = baseUrl.trim().replace(/\/+$/, '');
+  if (!cleanBase) throw new Error('未配置 Agent 地址');
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${cleanBase}${path}`, {
+      ...options,
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        'ngrok-skip-browser-warning': 'true',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(options.headers || {}),
+      },
+    });
+    const text = await res.text();
+    let parsed: any = null;
+    try {
+      parsed = text ? JSON.parse(text) : null;
+    } catch {
+      parsed = null;
+    }
+    if (!res.ok) {
+      if (res.status === 401) throw new Error('鉴权失败：请核对配对 Token');
+      throw new Error(parsed?.detail || parsed?.error || `HTTP ${res.status}`);
+    }
+    return parsed as T;
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error('请求超时，请检查电脑端服务与网络');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function checkAgentHealth(url: string): Promise<void> {
+  await requestJson<{ ok: boolean }>(url, '/health', '', { method: 'GET' }, 10000);
+}
+
+export async function fetchAgentStatus(cfg: Pick<BridgeConfig, 'url' | 'token'>): Promise<AgentStatus> {
+  return requestJson<AgentStatus>(cfg.url, '/api/status', cfg.token, { method: 'GET' });
+}
+
+export async function listAgentChat(
+  cfg: Pick<BridgeConfig, 'url' | 'token'>,
+  limit = 60
+): Promise<AgentChatMessage[]> {
+  const res = await requestJson<{ ok: boolean; messages: AgentChatMessage[] }>(
+    cfg.url,
+    `/api/chat?limit=${limit}`,
+    cfg.token,
+    { method: 'GET' }
+  );
+  return res.messages ?? [];
+}
+
+export async function sendAgentChat(
+  cfg: Pick<BridgeConfig, 'url' | 'token'>,
+  text: string
+): Promise<{
+  ok: boolean;
+  user_message: AgentChatMessage;
+  agent_message: AgentChatMessage;
+  task: AgentTask | null;
+}> {
+  return requestJson(
+    cfg.url,
+    '/api/chat',
+    cfg.token,
+    { method: 'POST', body: JSON.stringify({ text }) },
+    CHAT_TIMEOUT_MS
+  );
+}
+
+export async function listAgentTasks(
+  cfg: Pick<BridgeConfig, 'url' | 'token'>,
+  state?: string
+): Promise<AgentTask[]> {
+  const q = state ? `?state=${encodeURIComponent(state)}` : '';
+  const res = await requestJson<{ ok: boolean; tasks: AgentTask[] }>(
+    cfg.url,
+    `/api/tasks${q}`,
+    cfg.token,
+    { method: 'GET' }
+  );
+  return res.tasks ?? [];
+}
+
+export async function getAgentTaskDetail(
+  cfg: Pick<BridgeConfig, 'url' | 'token'>,
+  taskId: string
+): Promise<{ task: AgentTask; steps: AgentTaskStep[]; approvals: AgentApproval[] }> {
+  const res = await requestJson<{
+    ok: boolean;
+    task: AgentTask;
+    steps: AgentTaskStep[];
+    approvals: AgentApproval[];
+  }>(cfg.url, `/api/tasks/${encodeURIComponent(taskId)}`, cfg.token, { method: 'GET' });
+  return { task: res.task, steps: res.steps ?? [], approvals: res.approvals ?? [] };
+}
+
+export async function sendAgentTaskFollowup(
+  cfg: Pick<BridgeConfig, 'url' | 'token'>,
+  taskId: string,
+  text: string
+): Promise<AgentTask> {
+  const res = await requestJson<{ ok: boolean; task: AgentTask }>(
+    cfg.url,
+    `/api/tasks/${encodeURIComponent(taskId)}/message`,
+    cfg.token,
+    { method: 'POST', body: JSON.stringify({ text }) }
+  );
+  return res.task;
+}
+
+export async function cancelAgentTask(
+  cfg: Pick<BridgeConfig, 'url' | 'token'>,
+  taskId: string
+): Promise<AgentTask> {
+  const res = await requestJson<{ ok: boolean; task: AgentTask }>(
+    cfg.url,
+    `/api/tasks/${encodeURIComponent(taskId)}/cancel`,
+    cfg.token,
+    { method: 'POST' }
+  );
+  return res.task;
+}
+
+export async function listAgentApprovals(
+  cfg: Pick<BridgeConfig, 'url' | 'token'>,
+  state = 'pending'
+): Promise<AgentApproval[]> {
+  const res = await requestJson<{ ok: boolean; approvals: AgentApproval[] }>(
+    cfg.url,
+    `/api/approvals?state=${encodeURIComponent(state)}`,
+    cfg.token,
+    { method: 'GET' }
+  );
+  return res.approvals ?? [];
+}
+
+export async function resolveAgentApproval(
+  cfg: Pick<BridgeConfig, 'url' | 'token'>,
+  approvalId: string,
+  decision: string
+): Promise<AgentApproval> {
+  const res = await requestJson<{ ok: boolean; approval: AgentApproval }>(
+    cfg.url,
+    `/api/approvals/${encodeURIComponent(approvalId)}`,
+    cfg.token,
+    { method: 'POST', body: JSON.stringify({ decision }) }
+  );
+  return res.approval;
+}
+
+export async function getAgentMemory(cfg: Pick<BridgeConfig, 'url' | 'token'>): Promise<string> {
+  const res = await requestJson<{ ok: boolean; content: string }>(
+    cfg.url,
+    '/api/memory',
+    cfg.token,
+    { method: 'GET' }
+  );
+  return res.content ?? '';
+}
+
+export async function saveAgentMemory(
+  cfg: Pick<BridgeConfig, 'url' | 'token'>,
+  content: string
+): Promise<string> {
+  const res = await requestJson<{ ok: boolean; content: string }>(
+    cfg.url,
+    '/api/memory',
+    cfg.token,
+    { method: 'PUT', body: JSON.stringify({ content }) }
+  );
+  return res.content ?? '';
+}
+
+export async function listAgentFeed(cfg: Pick<BridgeConfig, 'url' | 'token'>): Promise<AgentFeedItem[]> {
+  const res = await requestJson<{ ok: boolean; feed: AgentFeedItem[] }>(
+    cfg.url,
+    '/api/feed',
+    cfg.token,
+    { method: 'GET' }
+  );
+  return res.feed ?? [];
+}
+
+export async function panicAgent(cfg: Pick<BridgeConfig, 'url' | 'token'>): Promise<AgentStatus> {
+  return requestJson<AgentStatus>(cfg.url, '/api/panic', cfg.token, { method: 'POST' });
+}
+
+export async function resumeAgent(cfg: Pick<BridgeConfig, 'url' | 'token'>): Promise<AgentStatus> {
+  return requestJson<AgentStatus>(cfg.url, '/api/panic/resume', cfg.token, { method: 'POST' });
+}
+
+export function connectAgentWebSocket(
+  cfg: Pick<BridgeConfig, 'url' | 'token'>,
+  onEvent: (event: string, payload: unknown) => void
+): () => void {
+  const clean = cfg.url.trim().replace(/\/+$/, '');
+  if (!clean || !cfg.token) return () => {};
+  const wsUrl = clean.replace(/^https:/i, 'wss:').replace(/^http:/i, 'ws:') +
+    `/ws?token=${encodeURIComponent(cfg.token)}`;
+
+  let ws: WebSocket | null = null;
+  let closedByCaller = false;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const connect = () => {
+    if (closedByCaller) return;
+    try {
+      ws = new WebSocket(wsUrl);
+      ws.onmessage = (ev) => {
+        try {
+          const data = JSON.parse(String(ev.data || '{}'));
+          if (data?.event) onEvent(String(data.event), data.payload);
+        } catch {
+          // ignore malformed messages
+        }
+      };
+      ws.onclose = () => {
+        if (!closedByCaller) {
+          reconnectTimer = setTimeout(connect, 3000);
+        }
+      };
+      ws.onerror = () => {
+        ws?.close();
+      };
+    } catch {
+      if (!closedByCaller) {
+        reconnectTimer = setTimeout(connect, 4000);
+      }
+    }
+  };
+
+  connect();
+  return () => {
+    closedByCaller = true;
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    ws?.close();
+  };
+}

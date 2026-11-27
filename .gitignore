@@ -44,6 +44,13 @@ yarn-error.*
 bridge/.bridge-secret.json
 bridge/data/
 bridge/ota/
+agent/.agent-secret.json
+agent/data/
+agent/home/
+agent/tmp/
+agent/__pycache__/
+agent/**/__pycache__/
+agent/*.pyc
 
 # local iOS build artifacts
 /build
