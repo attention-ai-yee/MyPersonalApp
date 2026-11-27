@@ -1,5 +1,6 @@
 import * as Clipboard from 'expo-clipboard';
 import { useFocusEffect } from 'expo-router';
+import { type SFSymbol, SymbolView } from 'expo-symbols';
 import { type ComponentRef, useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -13,10 +14,12 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  useColorScheme,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { ChatMarkdown } from '@/components/chat-markdown';
 import { BottomTabInset, Fonts, MaxContentWidth, Spacing } from '@/constants/theme';
 import {
   cancelBridgeRun,
@@ -71,6 +74,31 @@ const QUICK_PROMPTS = [
   '检查 MyPersonalApp 代码有无潜在问题',
 ];
 
+function NavIcon({
+  name,
+  fallback,
+  size = 18,
+  color,
+}: {
+  name: SFSymbol;
+  fallback: string;
+  size?: number;
+  color: string;
+}) {
+  if (Platform.OS === 'ios') {
+    return (
+      <SymbolView
+        name={name}
+        size={size}
+        tintColor={color}
+        weight="medium"
+        fallback={<Text style={{ color, fontSize: size * 0.85, fontWeight: '600' }}>{fallback}</Text>}
+      />
+    );
+  }
+  return <Text style={{ color, fontSize: size * 0.88, fontWeight: '600' }}>{fallback}</Text>;
+}
+
 function formatShortTime(iso?: string): string {
   if (!iso) return '';
   const d = new Date(iso);
@@ -98,6 +126,8 @@ function getModeMeta(mode: BridgeMode) {
 
 export default function RemoteControlScreen() {
   const theme = useTheme();
+  const scheme = useColorScheme();
+  const isDark = scheme === 'dark';
   const insets = useSafeAreaInsets();
   const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -122,6 +152,7 @@ export default function RemoteControlScreen() {
 
   const [draftPrompt, setDraftPrompt] = useState('');
   const [sending, setSending] = useState(false);
+  const [expandedToolGroups, setExpandedToolGroups] = useState<Record<string, boolean>>({});
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
 
   // Modals
@@ -138,6 +169,13 @@ export default function RemoteControlScreen() {
   const [sessionsVisible, setSessionsVisible] = useState(false);
   const [pickerType, setPickerType] = useState<'workspace' | 'model' | 'mode' | null>(null);
   const [keyboardVisible, setKeyboardVisible] = useState(false);
+
+  const canvasBg = isDark ? '#0D0D0F' : '#FFFFFF';
+  const surfaceBg = isDark ? '#1C1C1E' : '#F4F4F6';
+  const surfaceBorder = isDark ? '#2C2C2E' : '#E5E7EB';
+  const userBubbleBg = isDark ? '#2A2A2E' : '#F2F4F7';
+  const sendBg = isDark ? '#FFFFFF' : '#111827';
+  const sendFg = isDark ? '#111827' : '#FFFFFF';
 
   const stopPolling = useCallback(() => {
     if (pollTimerRef.current) {
@@ -304,9 +342,26 @@ export default function RemoteControlScreen() {
     };
   }, [stopPolling]);
 
+  const openPairingModal = () => {
+    Keyboard.dismiss();
+    setPairingFeedback(null);
+    setPairingVisible(true);
+  };
+
+  const openSessionsDrawer = () => {
+    Keyboard.dismiss();
+    setSessionsVisible(true);
+  };
+
+  const openPickerModal = (type: 'workspace' | 'model' | 'mode') => {
+    Keyboard.dismiss();
+    setPickerType(type);
+  };
+
   const handleCreateSession = async () => {
+    Keyboard.dismiss();
     if (connState !== 'online') {
-      setPairingVisible(true);
+      openPairingModal();
       return;
     }
     try {
@@ -362,8 +417,10 @@ export default function RemoteControlScreen() {
     const text = (overrideText ?? draftPrompt).trim();
     if (!text) return;
 
+    Keyboard.dismiss();
+
     if (connState !== 'online') {
-      setPairingVisible(true);
+      openPairingModal();
       return;
     }
     if (activeRunId || sending) return;
@@ -443,6 +500,7 @@ export default function RemoteControlScreen() {
   };
 
   const handlePastePairingFromClipboard = async () => {
+    Keyboard.dismiss();
     try {
       const clip = await Clipboard.getStringAsync();
       const parsed = parsePairingText(clip);
@@ -468,6 +526,7 @@ export default function RemoteControlScreen() {
   };
 
   const handleTestAndSavePairing = async () => {
+    Keyboard.dismiss();
     const cleanUrl = normalizeBridgeUrl(urlInput);
     const cleanToken = tokenInput.trim();
     if (!cleanUrl || !cleanToken) {
@@ -504,6 +563,7 @@ export default function RemoteControlScreen() {
   };
 
   const handleClearPairing = async () => {
+    Keyboard.dismiss();
     await clearBridgeConfig();
     stopPolling();
     setActiveRunId(null);
@@ -525,6 +585,10 @@ export default function RemoteControlScreen() {
     setPairingVisible(false);
   };
 
+  const toggleToolGroup = (msgId: string) => {
+    setExpandedToolGroups((prev) => ({ ...prev, [msgId]: !prev[msgId] }));
+  };
+
   const toggleToolExpand = (key: string) => {
     setExpandedTools((prev) => ({ ...prev, [key]: !prev[key] }));
   };
@@ -539,166 +603,160 @@ export default function RemoteControlScreen() {
     { slug: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)', tier: 'pro' },
   ];
 
-  const topPadding = Platform.OS === 'web' ? Spacing.six + Spacing.two : insets.top + Spacing.two;
+  const topPadding = Platform.OS === 'web' ? Spacing.six + Spacing.one : insets.top + 6;
   const composerBottomSpacing =
     Platform.OS === 'web'
       ? 12
       : keyboardVisible
         ? 8
         : Platform.OS === 'ios'
-          ? Math.max(insets.bottom, 20) + BottomTabInset
+          ? Math.max(insets.bottom, 16) + BottomTabInset
           : insets.bottom + BottomTabInset + 8;
 
-  const badgeProps =
+  const statusDotColor =
     connState === 'online'
-      ? { bg: theme.successSoft, fg: theme.success, text: `已连接 · ${bridgeInfo?.hostName ?? 'PC'}` }
+      ? theme.success
       : connState === 'connecting'
-        ? { bg: theme.warningSoft, fg: theme.warning, text: '连接中...' }
+        ? theme.warning
         : connState === 'error'
-          ? { bg: theme.dangerSoft, fg: theme.danger, text: '连接异常' }
-          : { bg: theme.accentSoft, fg: theme.accent, text: '未配对' };
+          ? theme.danger
+          : theme.textSecondary;
+
+  const centerPillLabel =
+    connState === 'online'
+      ? getShortModelLabel(currentModel, modelsList)
+      : connState === 'connecting'
+        ? '连接中…'
+        : connState === 'error'
+          ? '连接异常 · 重试'
+          : '未配对 · 点击连接';
+
+  const canSend = Boolean(draftPrompt.trim()) && !sending;
 
   return (
     <KeyboardAvoidingView
-      style={[styles.flex, { backgroundColor: theme.background }]}
+      style={[styles.flex, { backgroundColor: canvasBg }]}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <View style={[styles.flex, { paddingTop: topPadding }]}>
-        {/* Top Bar */}
-        <View style={[styles.headerContainer, { borderBottomColor: theme.border }]}>
-          <View style={styles.headerTopRow}>
-            <Text style={[styles.headerTitle, { color: theme.text }]} numberOfLines={1}>
-              Antigravity 遥控
+        {/* Minimal Single-Row Header (ChatGPT / Gemini style) */}
+        <View style={[styles.topBar, { borderBottomColor: theme.border }]}>
+          <Pressable
+            onPress={openSessionsDrawer}
+            hitSlop={6}
+            style={({ pressed }) => [
+              styles.iconCircleBtn,
+              {
+                backgroundColor: surfaceBg,
+                opacity: pressed ? 0.65 : 1,
+              },
+            ]}>
+            <NavIcon name="line.3.horizontal" fallback="☰" size={18} color={theme.text} />
+            <View
+              style={[
+                styles.drawerDot,
+                { backgroundColor: statusDotColor, borderColor: canvasBg },
+              ]}
+            />
+          </Pressable>
+
+          <Pressable
+            onPress={() => {
+              if (connState === 'online') {
+                openPickerModal('model');
+              } else {
+                openPairingModal();
+              }
+            }}
+            style={({ pressed }) => [
+              styles.modelPill,
+              {
+                backgroundColor: connState === 'error' ? theme.dangerSoft : surfaceBg,
+                opacity: pressed ? 0.7 : 1,
+              },
+            ]}>
+            {connState === 'online' ? (
+              <NavIcon name="sparkles" fallback="✦" size={14} color={theme.accent} />
+            ) : connState === 'connecting' ? (
+              <ActivityIndicator size="small" color={theme.warning} />
+            ) : (
+              <NavIcon
+                name="wifi.slash"
+                fallback="!"
+                size={14}
+                color={connState === 'error' ? theme.danger : theme.textSecondary}
+              />
+            )}
+            <Text
+              style={[
+                styles.modelPillText,
+                { color: connState === 'error' ? theme.danger : theme.text },
+              ]}
+              numberOfLines={1}>
+              {centerPillLabel}
             </Text>
-            <Pressable
-              onPress={() => setPairingVisible(true)}
-              style={[styles.statusBadge, { backgroundColor: badgeProps.bg }]}>
-              <Text style={[styles.statusBadgeText, { color: badgeProps.fg }]} numberOfLines={1}>
-                {badgeProps.text}
-              </Text>
-            </Pressable>
-          </View>
+            <NavIcon
+              name="chevron.down"
+              fallback="▾"
+              size={12}
+              color={connState === 'error' ? theme.danger : theme.textSecondary}
+            />
+          </Pressable>
 
-          <View style={styles.headerActions}>
-            <Pressable
-              onPress={() => setSessionsVisible(true)}
-              style={({ pressed }) => [
-                styles.headerBtn,
-                {
-                  backgroundColor: theme.backgroundElement,
-                  borderColor: theme.border,
-                  opacity: pressed ? 0.7 : 1,
-                },
-              ]}>
-              <Text style={[styles.headerBtnText, { color: theme.text }]}>
-                会话{sessions.length > 0 ? `(${sessions.length})` : ''}
-              </Text>
-            </Pressable>
-            <Pressable
-              onPress={() => void handleCreateSession()}
-              style={({ pressed }) => [
-                styles.headerBtn,
-                {
-                  backgroundColor: theme.backgroundElement,
-                  borderColor: theme.border,
-                  opacity: pressed ? 0.7 : 1,
-                },
-              ]}>
-              <Text style={[styles.headerBtnText, { color: theme.accent }]}>+ 新建会话</Text>
-            </Pressable>
-            <Pressable
-              onPress={() => {
-                setPairingFeedback(null);
-                setPairingVisible(true);
-              }}
-              style={({ pressed }) => [
-                styles.headerBtn,
-                {
-                  backgroundColor: theme.backgroundElement,
-                  borderColor: theme.border,
-                  opacity: pressed ? 0.7 : 1,
-                },
-              ]}>
-              <Text style={[styles.headerBtnText, { color: theme.textSecondary }]}>连接配置</Text>
-            </Pressable>
-          </View>
-
-          {/* Config Chips Strip */}
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.chipsScroll}>
-            <Pressable
-              onPress={() => connState === 'online' && setPickerType('workspace')}
-              style={[
-                styles.configChip,
-                { backgroundColor: theme.backgroundElement, borderColor: theme.border },
-              ]}>
-              <Text style={[styles.configChipText, { color: theme.text }]} numberOfLines={1}>
-                📁 {getBaseName(currentCwd)}
-              </Text>
-            </Pressable>
-
-            <Pressable
-              onPress={() => connState === 'online' && setPickerType('model')}
-              style={[
-                styles.configChip,
-                { backgroundColor: theme.backgroundElement, borderColor: theme.border },
-              ]}>
-              <Text style={[styles.configChipText, { color: theme.accent }]} numberOfLines={1}>
-                ✨ {getShortModelLabel(currentModel, modelsList)}
-              </Text>
-            </Pressable>
-
-            <Pressable
-              onPress={() => setPickerType('mode')}
-              style={[
-                styles.configChip,
-                { backgroundColor: theme.backgroundElement, borderColor: theme.border },
-              ]}>
-              <Text style={[styles.configChipText, { color: theme.text }]} numberOfLines={1}>
-                {currentMode === 'plan' ? '🧭 规划' : currentMode === 'full' ? '🚀 全自动' : '🛡️ 平衡'}
-              </Text>
-            </Pressable>
-          </ScrollView>
+          <Pressable
+            onPress={() => void handleCreateSession()}
+            hitSlop={6}
+            style={({ pressed }) => [
+              styles.iconCircleBtn,
+              {
+                backgroundColor: surfaceBg,
+                opacity: pressed ? 0.65 : 1,
+              },
+            ]}>
+            <NavIcon name="square.and.pencil" fallback="✎" size={18} color={theme.text} />
+          </Pressable>
         </View>
 
-        {/* Chat / Onboarding Body */}
+        {/* Chat Canvas */}
         <ScrollView
           ref={scrollRef}
           style={styles.flex}
+          keyboardDismissMode="interactive"
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={styles.chatScrollContent}>
           <View style={styles.chatInner}>
             {connState !== 'online' ? (
-              <View
-                style={[
-                  styles.onboardingCard,
-                  { backgroundColor: theme.backgroundElement, borderColor: theme.border },
-                ]}>
-                <Text style={[styles.onboardingTitle, { color: theme.text }]}>
+              <Pressable onPress={Keyboard.dismiss} style={styles.emptyStage}>
+                <View style={[styles.heroEmblem, { backgroundColor: theme.accentSoft }]}>
+                  <NavIcon
+                    name={connState === 'error' ? 'wifi.slash' : 'sparkles'}
+                    fallback="✦"
+                    size={26}
+                    color={connState === 'error' ? theme.danger : theme.accent}
+                  />
+                </View>
+                <Text style={[styles.heroTitle, { color: theme.text }]}>
                   {connState === 'connecting'
-                    ? '正在连接电脑端 Antigravity Bridge...'
+                    ? '正在连接电脑…'
                     : connState === 'error'
-                      ? '无法连接到你的电脑'
-                      : '配对电脑，手机远程让我干活'}
+                      ? '无法连接到电脑 Bridge'
+                      : '连接电脑，手机随时驱动 Antigravity'}
                 </Text>
-                <Text style={[styles.onboardingDesc, { color: theme.textSecondary }]}>
+                <Text style={[styles.heroSub, { color: theme.textSecondary }]}>
                   {connError
                     ? connError
-                    : '支持家里 Wi-Fi 局域网，也支持通过 Cloudflare HTTPS 隧道在公司 5G/Wi-Fi 下安全控制家里的电脑。'}
+                    : '支持一键粘贴配对串，在公司 5G 或家里 Wi-Fi 下像原生 AI 应用一样对话。'}
                 </Text>
 
-                <View style={styles.onboardingBtns}>
+                <View style={styles.emptyActions}>
                   <Pressable
-                    onPress={() => {
-                      setPairingFeedback(null);
-                      setPairingVisible(true);
-                    }}
+                    onPress={openPairingModal}
                     style={({ pressed }) => [
                       styles.primaryButton,
-                      { backgroundColor: theme.accent, opacity: pressed ? 0.75 : 1 },
+                      { backgroundColor: sendBg, opacity: pressed ? 0.78 : 1 },
                     ]}>
-                    <Text style={styles.primaryButtonText}>配置连接 / 一键粘贴配对码</Text>
+                    <Text style={[styles.primaryButtonText, { color: sendFg }]}>
+                      配置连接 / 一键粘贴配对码
+                    </Text>
                   </Pressable>
 
                   {config.url && config.token ? (
@@ -707,8 +765,8 @@ export default function RemoteControlScreen() {
                       style={({ pressed }) => [
                         styles.secondaryButton,
                         {
-                          backgroundColor: theme.background,
-                          borderColor: theme.border,
+                          backgroundColor: surfaceBg,
+                          borderColor: surfaceBorder,
                           opacity: pressed ? 0.75 : 1,
                         },
                       ]}>
@@ -718,48 +776,48 @@ export default function RemoteControlScreen() {
                     </Pressable>
                   ) : null}
                 </View>
-              </View>
+              </Pressable>
             ) : !activeSession || activeSession.messages.length === 0 ? (
-              <View
-                style={[
-                  styles.onboardingCard,
-                  { backgroundColor: theme.backgroundElement, borderColor: theme.border },
-                ]}>
-                <Text style={[styles.onboardingTitle, { color: theme.text }]}>
-                  已就绪 · 等待你的指令
-                </Text>
-                <Text style={[styles.onboardingDesc, { color: theme.textSecondary }]}>
-                  当前目录：{currentCwd || '默认工作区'}
-                  {'\n'}
-                  {modeMeta.label}：{modeMeta.desc}
+              <Pressable onPress={Keyboard.dismiss} style={styles.emptyStage}>
+                <View style={[styles.heroEmblem, { backgroundColor: theme.accentSoft }]}>
+                  <NavIcon name="sparkles" fallback="✦" size={28} color={theme.accent} />
+                </View>
+                <Text style={[styles.heroTitle, { color: theme.text }]}>有什么可以帮你的？</Text>
+                <Text style={[styles.heroMeta, { color: theme.textSecondary }]} numberOfLines={1}>
+                  📁 {getBaseName(currentCwd)} · {modeMeta.short}模式
                 </Text>
 
-                <Text style={[styles.quickLabel, { color: theme.textSecondary }]}>
-                  点一下直接试发：
-                </Text>
-                <View style={styles.quickList}>
+                <View style={styles.suggestionGrid}>
                   {QUICK_PROMPTS.map((q) => (
                     <Pressable
                       key={q}
                       onPress={() => void handleSend(q)}
                       style={({ pressed }) => [
-                        styles.quickChip,
+                        styles.suggestionCard,
                         {
-                          backgroundColor: theme.background,
-                          borderColor: theme.border,
+                          backgroundColor: surfaceBg,
+                          borderColor: surfaceBorder,
                           opacity: pressed ? 0.7 : 1,
                         },
                       ]}>
-                      <Text style={[styles.quickChipText, { color: theme.accent }]}>↗ {q}</Text>
+                      <Text style={[styles.suggestionText, { color: theme.text }]} numberOfLines={2}>
+                        {q}
+                      </Text>
+                      <NavIcon name="arrow.up" fallback="↗" size={14} color={theme.textSecondary} />
                     </Pressable>
                   ))}
                 </View>
-              </View>
+              </Pressable>
             ) : (
               activeSession.messages.map((msg) => (
                 <MessageBubble
                   key={msg.id}
                   message={msg}
+                  userBubbleBg={userBubbleBg}
+                  surfaceBg={surfaceBg}
+                  surfaceBorder={surfaceBorder}
+                  groupExpanded={Boolean(expandedToolGroups[msg.id])}
+                  onToggleGroup={() => toggleToolGroup(msg.id)}
                   expandedTools={expandedTools}
                   onToggleTool={toggleToolExpand}
                 />
@@ -768,60 +826,120 @@ export default function RemoteControlScreen() {
           </View>
         </ScrollView>
 
-        {/* Bottom Composer */}
+        {/* Floating ChatGPT / Gemini Pill Composer */}
         <View
           style={[
-            styles.composerContainer,
+            styles.composerPill,
             {
-              backgroundColor: theme.backgroundElement,
-              borderColor: theme.border,
+              backgroundColor: surfaceBg,
+              borderColor: surfaceBorder,
               marginBottom: composerBottomSpacing,
             },
           ]}>
-          <View style={styles.composerInner}>
-            <TextInput
-              value={draftPrompt}
-              onChangeText={setDraftPrompt}
-              placeholder={
-                connState === 'online'
-                  ? '给 Antigravity 下达任务或追问…'
-                  : '请先点上方「连接配置」完成配对'
-              }
-              placeholderTextColor={theme.textSecondary}
-              multiline
-              maxLength={4000}
-              style={[
-                styles.composerInput,
-                {
-                  color: theme.text,
-                  backgroundColor: theme.background,
-                  borderColor: theme.border,
-                },
-              ]}
-            />
-            {activeRunId ? (
+          <TextInput
+            value={draftPrompt}
+            onChangeText={setDraftPrompt}
+            placeholder={
+              connState === 'online'
+                ? '给 Antigravity 发消息…'
+                : '点上方「未配对」完成连接后即可对话'
+            }
+            placeholderTextColor={theme.textSecondary}
+            multiline
+            maxLength={4000}
+            style={[styles.composerInput, { color: theme.text }]}
+          />
+
+          <View style={styles.composerToolbar}>
+            <View style={styles.composerLeftChips}>
               <Pressable
-                onPress={() => void handleCancelRun()}
+                onPress={() => connState === 'online' && openPickerModal('workspace')}
                 style={({ pressed }) => [
-                  styles.sendButton,
-                  { backgroundColor: theme.danger, opacity: pressed ? 0.75 : 1 },
-                ]}>
-                <Text style={styles.sendButtonText}>停止</Text>
-              </Pressable>
-            ) : (
-              <Pressable
-                onPress={() => void handleSend()}
-                disabled={sending || !draftPrompt.trim()}
-                style={({ pressed }) => [
-                  styles.sendButton,
+                  styles.miniChip,
                   {
-                    backgroundColor: theme.accent,
-                    opacity: pressed || sending || !draftPrompt.trim() ? 0.55 : 1,
+                    backgroundColor: canvasBg,
+                    borderColor: surfaceBorder,
+                    opacity: pressed ? 0.7 : connState === 'online' ? 1 : 0.5,
                   },
                 ]}>
-                <Text style={styles.sendButtonText}>{sending ? '...' : '发送'}</Text>
+                <NavIcon name="folder" fallback="📁" size={12} color={theme.textSecondary} />
+                <Text style={[styles.miniChipText, { color: theme.text }]} numberOfLines={1}>
+                  {getBaseName(currentCwd)}
+                </Text>
               </Pressable>
-            )}
+
+              <Pressable
+                onPress={() => openPickerModal('mode')}
+                style={({ pressed }) => [
+                  styles.miniChip,
+                  {
+                    backgroundColor: canvasBg,
+                    borderColor: surfaceBorder,
+                    opacity: pressed ? 0.7 : 1,
+                  },
+                ]}>
+                <NavIcon name="shield" fallback="🛡" size={12} color={theme.accent} />
+                <Text style={[styles.miniChipText, { color: theme.text }]} numberOfLines={1}>
+                  {modeMeta.short}
+                </Text>
+              </Pressable>
+            </View>
+
+            <View style={styles.composerRightActions}>
+              {keyboardVisible ? (
+                <Pressable
+                  onPress={Keyboard.dismiss}
+                  hitSlop={6}
+                  style={({ pressed }) => [
+                    styles.dismissKeyBtn,
+                    {
+                      backgroundColor: canvasBg,
+                      borderColor: surfaceBorder,
+                      opacity: pressed ? 0.65 : 1,
+                    },
+                  ]}>
+                  <NavIcon
+                    name="keyboard.chevron.compact.down"
+                    fallback="⌄"
+                    size={16}
+                    color={theme.textSecondary}
+                  />
+                </Pressable>
+              ) : null}
+
+              {activeRunId ? (
+                <Pressable
+                  onPress={() => void handleCancelRun()}
+                  style={({ pressed }) => [
+                    styles.circleSendBtn,
+                    { backgroundColor: theme.danger, opacity: pressed ? 0.75 : 1 },
+                  ]}>
+                  <NavIcon name="stop.fill" fallback="■" size={13} color="#FFFFFF" />
+                </Pressable>
+              ) : (
+                <Pressable
+                  onPress={() => void handleSend()}
+                  disabled={!canSend}
+                  style={({ pressed }) => [
+                    styles.circleSendBtn,
+                    {
+                      backgroundColor: canSend ? sendBg : theme.border,
+                      opacity: pressed ? 0.75 : 1,
+                    },
+                  ]}>
+                  {sending ? (
+                    <ActivityIndicator size="small" color={sendFg} />
+                  ) : (
+                    <NavIcon
+                      name="arrow.up"
+                      fallback="↑"
+                      size={16}
+                      color={canSend ? sendFg : theme.textSecondary}
+                    />
+                  )}
+                </Pressable>
+              )}
+            </View>
           </View>
         </View>
       </View>
@@ -831,164 +949,193 @@ export default function RemoteControlScreen() {
         visible={pairingVisible}
         animationType="slide"
         transparent
-        onRequestClose={() => setPairingVisible(false)}>
+        onRequestClose={() => {
+          Keyboard.dismiss();
+          setPairingVisible(false);
+        }}>
         <KeyboardAvoidingView
           style={styles.modalBackdrop}
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
           <View style={[styles.modalSheet, styles.modalTall, { backgroundColor: theme.backgroundElement }]}>
             <ScrollView
+              keyboardDismissMode="interactive"
               keyboardShouldPersistTaps="handled"
               showsVerticalScrollIndicator={false}
               contentContainerStyle={styles.modalScrollContent}>
-            <View style={styles.modalHeader}>
-              <Text style={[styles.modalTitle, { color: theme.text }]}>Bridge 连接与配对</Text>
-              <Pressable onPress={() => setPairingVisible(false)}>
-                <Text style={[styles.modalClose, { color: theme.accent }]}>关闭</Text>
-              </Pressable>
-            </View>
-
-            <Text style={[styles.helperText, { color: theme.textSecondary }]}>
-              可填局域网地址（如 `http://192.168.31.124:8787`），或外网 HTTPS 隧道地址（如
-              `https://xxx.trycloudflare.com`）。凭据加密保存在本机 iOS Keychain。
-            </Text>
-
-            <Pressable
-              onPress={() => void handlePastePairingFromClipboard()}
-              style={({ pressed }) => [
-                styles.secondaryButton,
-                {
-                  backgroundColor: theme.accentSoft,
-                  borderColor: theme.accentSoft,
-                  opacity: pressed ? 0.75 : 1,
-                },
-              ]}>
-              <Text style={[styles.secondaryButtonText, { color: theme.accent }]}>
-                从剪贴板一键粘贴配对 JSON
-              </Text>
-            </Pressable>
-
-            <Text style={[styles.fieldLabel, { color: theme.text }]}>Bridge 地址</Text>
-            <TextInput
-              value={urlInput}
-              onChangeText={setUrlInput}
-              placeholder="https://xxx.trycloudflare.com 或 http://192.168.31.124:8787"
-              placeholderTextColor={theme.textSecondary}
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType="url"
-              style={[
-                styles.modalInput,
-                {
-                  color: theme.text,
-                  backgroundColor: theme.background,
-                  borderColor: theme.border,
-                },
-              ]}
-            />
-
-            <View style={styles.fieldLabelRow}>
-              <Text style={[styles.fieldLabel, { color: theme.text }]}>配对 Token</Text>
-              <Pressable onPress={() => setShowToken((v) => !v)}>
-                <Text style={[styles.linkText, { color: theme.accent }]}>
-                  {showToken ? '隐藏' : '显示'}
-                </Text>
-              </Pressable>
-            </View>
-            <TextInput
-              value={tokenInput}
-              onChangeText={setTokenInput}
-              placeholder="agy_..."
-              placeholderTextColor={theme.textSecondary}
-              autoCapitalize="none"
-              autoCorrect={false}
-              secureTextEntry={!showToken}
-              style={[
-                styles.modalInput,
-                {
-                  color: theme.text,
-                  backgroundColor: theme.background,
-                  borderColor: theme.border,
-                  fontFamily: Fonts.mono,
-                },
-              ]}
-            />
-
-            {pairingFeedback ? (
-              <View
-                style={[
-                  styles.feedbackBox,
-                  {
-                    backgroundColor:
-                      pairingFeedback.kind === 'success' ? theme.successSoft : theme.dangerSoft,
-                  },
-                ]}>
-                <Text
-                  style={[
-                    styles.feedbackText,
-                    { color: pairingFeedback.kind === 'success' ? theme.success : theme.danger },
-                  ]}>
-                  {pairingFeedback.text}
-                </Text>
+              <View style={styles.modalHeader}>
+                <Text style={[styles.modalTitle, { color: theme.text }]}>Bridge 连接与配对</Text>
+                <Pressable
+                  onPress={() => {
+                    Keyboard.dismiss();
+                    setPairingVisible(false);
+                  }}>
+                  <Text style={[styles.modalClose, { color: theme.accent }]}>关闭</Text>
+                </Pressable>
               </View>
-            ) : null}
 
-            <Pressable
-              onPress={() => void handleTestAndSavePairing()}
-              disabled={pairingBusy}
-              style={({ pressed }) => [
-                styles.primaryButton,
-                { backgroundColor: theme.accent, opacity: pressed || pairingBusy ? 0.7 : 1 },
-              ]}>
-              <Text style={styles.primaryButtonText}>
-                {pairingBusy ? '测试连接中...' : '测试并保存连接'}
+              <Text style={[styles.helperText, { color: theme.textSecondary }]}>
+                支持局域网（`http://192.168.x.x:8787`）或公网 HTTPS 隧道（`https://xxx.ngrok-free.app`）。凭据加密保存在本机 iOS Keychain。
               </Text>
-            </Pressable>
 
-            {config.url || config.token ? (
               <Pressable
-                onPress={() => void handleClearPairing()}
+                onPress={() => void handlePastePairingFromClipboard()}
                 style={({ pressed }) => [
                   styles.secondaryButton,
                   {
-                    backgroundColor: theme.dangerSoft,
-                    borderColor: theme.dangerSoft,
+                    backgroundColor: theme.accentSoft,
+                    borderColor: theme.accentSoft,
                     opacity: pressed ? 0.75 : 1,
                   },
                 ]}>
-                <Text style={[styles.secondaryButtonText, { color: theme.danger }]}>
-                  清除已保存的配对信息
+                <Text style={[styles.secondaryButtonText, { color: theme.accent }]}>
+                  从剪贴板一键粘贴配对 JSON
                 </Text>
               </Pressable>
-            ) : null}
+
+              <Text style={[styles.fieldLabel, { color: theme.text }]}>Bridge 地址</Text>
+              <TextInput
+                value={urlInput}
+                onChangeText={setUrlInput}
+                placeholder="https://xxx.ngrok-free.app 或 http://192.168.31.124:8787"
+                placeholderTextColor={theme.textSecondary}
+                autoCapitalize="none"
+                autoCorrect={false}
+                keyboardType="url"
+                returnKeyType="done"
+                onSubmitEditing={Keyboard.dismiss}
+                style={[
+                  styles.modalInput,
+                  {
+                    color: theme.text,
+                    backgroundColor: theme.background,
+                    borderColor: theme.border,
+                  },
+                ]}
+              />
+
+              <View style={styles.fieldLabelRow}>
+                <Text style={[styles.fieldLabel, { color: theme.text }]}>配对 Token</Text>
+                <Pressable onPress={() => setShowToken((v) => !v)}>
+                  <Text style={[styles.linkText, { color: theme.accent }]}>
+                    {showToken ? '隐藏' : '显示'}
+                  </Text>
+                </Pressable>
+              </View>
+              <TextInput
+                value={tokenInput}
+                onChangeText={setTokenInput}
+                placeholder="agy_..."
+                placeholderTextColor={theme.textSecondary}
+                autoCapitalize="none"
+                autoCorrect={false}
+                secureTextEntry={!showToken}
+                returnKeyType="done"
+                onSubmitEditing={Keyboard.dismiss}
+                style={[
+                  styles.modalInput,
+                  {
+                    color: theme.text,
+                    backgroundColor: theme.background,
+                    borderColor: theme.border,
+                    fontFamily: Fonts.mono,
+                  },
+                ]}
+              />
+
+              {pairingFeedback ? (
+                <View
+                  style={[
+                    styles.feedbackBox,
+                    {
+                      backgroundColor:
+                        pairingFeedback.kind === 'success' ? theme.successSoft : theme.dangerSoft,
+                    },
+                  ]}>
+                  <Text
+                    style={[
+                      styles.feedbackText,
+                      { color: pairingFeedback.kind === 'success' ? theme.success : theme.danger },
+                    ]}>
+                    {pairingFeedback.text}
+                  </Text>
+                </View>
+              ) : null}
+
+              <Pressable
+                onPress={() => void handleTestAndSavePairing()}
+                disabled={pairingBusy}
+                style={({ pressed }) => [
+                  styles.primaryButton,
+                  { backgroundColor: theme.accent, opacity: pressed || pairingBusy ? 0.7 : 1 },
+                ]}>
+                <Text style={[styles.primaryButtonText, { color: '#FFFFFF' }]}>
+                  {pairingBusy ? '测试连接中...' : '测试并保存连接'}
+                </Text>
+              </Pressable>
+
+              {config.url || config.token ? (
+                <Pressable
+                  onPress={() => void handleClearPairing()}
+                  style={({ pressed }) => [
+                    styles.secondaryButton,
+                    {
+                      backgroundColor: theme.dangerSoft,
+                      borderColor: theme.dangerSoft,
+                      opacity: pressed ? 0.75 : 1,
+                    },
+                  ]}>
+                  <Text style={[styles.secondaryButtonText, { color: theme.danger }]}>
+                    清除已保存的配对信息
+                  </Text>
+                </Pressable>
+              ) : null}
             </ScrollView>
           </View>
         </KeyboardAvoidingView>
       </Modal>
 
-      {/* Sessions Drawer Modal */}
+      {/* ChatGPT-style Left Sessions Drawer */}
       <Modal
         visible={sessionsVisible}
-        animationType="slide"
+        animationType="fade"
         transparent
         onRequestClose={() => setSessionsVisible(false)}>
-        <View style={styles.modalBackdrop}>
-          <View style={[styles.modalSheet, styles.modalTall, { backgroundColor: theme.backgroundElement }]}>
-            <View style={styles.modalHeader}>
-              <Text style={[styles.modalTitle, { color: theme.text }]}>会话历史</Text>
+        <View style={styles.drawerBackdrop}>
+          <View
+            style={[
+              styles.drawerPanel,
+              {
+                backgroundColor: canvasBg,
+                borderRightColor: theme.border,
+                paddingTop: Math.max(insets.top, 16) + 8,
+                paddingBottom: Math.max(insets.bottom, 16) + 8,
+              },
+            ]}>
+            <View style={styles.drawerHeader}>
+              <Text style={[styles.modalTitle, { color: theme.text }]}>对话历史</Text>
               <View style={styles.modalHeaderRight}>
-                <Pressable onPress={() => void handleCreateSession()}>
-                  <Text style={[styles.modalClose, { color: theme.accent }]}>+ 新建</Text>
+                <Pressable
+                  onPress={() => void handleCreateSession()}
+                  style={({ pressed }) => [
+                    styles.drawerNewBtn,
+                    { backgroundColor: surfaceBg, opacity: pressed ? 0.7 : 1 },
+                  ]}>
+                  <NavIcon name="plus" fallback="+" size={14} color={theme.text} />
+                  <Text style={[styles.drawerNewText, { color: theme.text }]}>新对话</Text>
                 </Pressable>
-                <Pressable onPress={() => setSessionsVisible(false)}>
+                <Pressable onPress={() => setSessionsVisible(false)} hitSlop={8}>
                   <Text style={[styles.modalClose, { color: theme.textSecondary }]}>关闭</Text>
                 </Pressable>
               </View>
             </View>
 
-            <ScrollView contentContainerStyle={styles.sessionsList}>
+            <ScrollView
+              style={styles.flex}
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={styles.sessionsList}>
               {sessions.length === 0 ? (
                 <Text style={[styles.helperText, { color: theme.textSecondary }]}>
-                  暂无会话记录，点击「+ 新建」开始。
+                  暂无对话记录，点击「+ 新对话」开始。
                 </Text>
               ) : (
                 sessions.map((item) => {
@@ -999,8 +1146,8 @@ export default function RemoteControlScreen() {
                       style={[
                         styles.sessionRow,
                         {
-                          backgroundColor: selected ? theme.accentSoft : theme.background,
-                          borderColor: selected ? theme.accent : theme.border,
+                          backgroundColor: selected ? surfaceBg : 'transparent',
+                          borderColor: selected ? surfaceBorder : 'transparent',
                         },
                       ]}>
                       <Pressable
@@ -1018,28 +1165,64 @@ export default function RemoteControlScreen() {
                           </Text>
                         </View>
                         <Text style={[styles.sessionMeta, { color: theme.textSecondary }]} numberOfLines={1}>
-                          📁 {item.cwdName} · {item.messageCount} 条 · {formatShortTime(item.updatedAt)}
+                          {item.cwdName} · {item.messageCount} 条 · {formatShortTime(item.updatedAt)}
                         </Text>
-                        {item.lastPreview ? (
-                          <Text
-                            style={[styles.sessionPreview, { color: theme.textSecondary }]}
-                            numberOfLines={1}>
-                            {item.lastPreview}
-                          </Text>
-                        ) : null}
                       </Pressable>
 
                       <Pressable
                         onPress={() => handleDeleteSession(item)}
-                        style={[styles.deleteBtn, { backgroundColor: theme.dangerSoft }]}>
-                        <Text style={[styles.deleteBtnText, { color: theme.danger }]}>删</Text>
+                        hitSlop={6}
+                        style={({ pressed }) => [
+                          styles.deleteIconBtn,
+                          { opacity: pressed ? 0.55 : 1 },
+                        ]}>
+                        <NavIcon name="trash" fallback="删" size={14} color={theme.textSecondary} />
                       </Pressable>
                     </View>
                   );
                 })
               )}
             </ScrollView>
+
+            <View
+              style={[
+                styles.drawerFooterCard,
+                { backgroundColor: surfaceBg, borderColor: surfaceBorder },
+              ]}>
+              <View style={styles.drawerFooterInfo}>
+                <View style={styles.drawerConnRow}>
+                  <View style={[styles.connDot, { backgroundColor: statusDotColor }]} />
+                  <Text style={[styles.drawerConnTitle, { color: theme.text }]} numberOfLines={1}>
+                    {connState === 'online'
+                      ? `${bridgeInfo?.hostName ?? 'PC'} · agy v${bridgeInfo?.agyVersion ?? ''}`
+                      : connState === 'connecting'
+                        ? '正在连接…'
+                        : connState === 'error'
+                          ? '连接异常'
+                          : '未配置 Bridge'}
+                  </Text>
+                </View>
+                {config.url ? (
+                  <Text style={[styles.drawerConnSub, { color: theme.textSecondary }]} numberOfLines={1}>
+                    {config.url}
+                  </Text>
+                ) : null}
+              </View>
+              <Pressable
+                onPress={() => {
+                  setSessionsVisible(false);
+                  openPairingModal();
+                }}
+                style={({ pressed }) => [
+                  styles.drawerConnBtn,
+                  { backgroundColor: canvasBg, borderColor: surfaceBorder, opacity: pressed ? 0.7 : 1 },
+                ]}>
+                <Text style={[styles.drawerConnBtnText, { color: theme.accent }]}>连接设置</Text>
+              </Pressable>
+            </View>
           </View>
+
+          <Pressable style={styles.drawerDismissArea} onPress={() => setSessionsVisible(false)} />
         </View>
       </Modal>
 
@@ -1142,23 +1325,33 @@ export default function RemoteControlScreen() {
 
 function MessageBubble({
   message,
+  userBubbleBg,
+  surfaceBg,
+  surfaceBorder,
+  groupExpanded,
+  onToggleGroup,
   expandedTools,
   onToggleTool,
 }: {
   message: BridgeMessage;
+  userBubbleBg: string;
+  surfaceBg: string;
+  surfaceBorder: string;
+  groupExpanded: boolean;
+  onToggleGroup: () => void;
   expandedTools: Record<string, boolean>;
   onToggleTool: (key: string) => void;
 }) {
   const theme = useTheme();
+  const [copiedMsg, setCopiedMsg] = useState(false);
 
   if (message.role === 'user') {
     return (
       <View style={styles.userRow}>
-        <View style={[styles.userBubble, { backgroundColor: theme.accent }]}>
-          <Text style={styles.userText} selectable>
+        <View style={[styles.userBubble, { backgroundColor: userBubbleBg }]}>
+          <Text style={[styles.userText, { color: theme.text }]} selectable>
             {message.content}
           </Text>
-          <Text style={styles.userTime}>{formatShortTime(message.createdAt)}</Text>
         </View>
       </View>
     );
@@ -1167,107 +1360,157 @@ function MessageBubble({
   const isRunning = message.status === 'RUNNING';
   const tools = message.tools ?? [];
   const warnings = message.warnings ?? [];
+  const lastTool = tools.length > 0 ? tools[tools.length - 1] : null;
+
+  const handleCopyAssistant = async () => {
+    if (!message.content) return;
+    await Clipboard.setStringAsync(message.content);
+    setCopiedMsg(true);
+    setTimeout(() => setCopiedMsg(false), 1500);
+  };
 
   return (
-    <View style={styles.assistantRow}>
-      <View
-        style={[
-          styles.assistantCard,
-          { backgroundColor: theme.backgroundElement, borderColor: theme.border },
-        ]}>
-        {isRunning ? (
-          <View style={styles.runningBanner}>
-            <ActivityIndicator size="small" color={theme.accent} />
-            <Text style={[styles.runningText, { color: theme.accent }]}>
-              Antigravity 正在执行任务…
-            </Text>
-          </View>
-        ) : null}
+    <View style={styles.assistantProse}>
+      {/* Assistant Header + Collapsed Tool Disclosure */}
+      <View style={styles.assistantTopRow}>
+        <View style={[styles.assistantAvatar, { backgroundColor: theme.accentSoft }]}>
+          <NavIcon name="sparkles" fallback="✦" size={13} color={theme.accent} />
+        </View>
 
-        {tools.length > 0 ? (
-          <View style={styles.toolsWrap}>
-            {tools.map((tool: BridgeToolCall) => {
-              const key = `${message.id}-${tool.stepIndex}`;
-              const expanded = Boolean(expandedTools[key]);
-              const icon = tool.error ? '❌' : tool.state === 'DONE' ? '✅' : '⏳';
-              return (
-                <Pressable
-                  key={key}
-                  onPress={() => onToggleTool(key)}
-                  style={[
-                    styles.toolCard,
-                    { backgroundColor: theme.background, borderColor: theme.border },
-                  ]}>
-                  <View style={styles.toolHeader}>
-                    <Text style={[styles.toolTitle, { color: theme.text }]}>
-                      {icon} {tool.name}
-                    </Text>
-                    <Text style={[styles.toolDuration, { color: theme.textSecondary }]}>
-                      {tool.durationSeconds !== null ? `${tool.durationSeconds.toFixed(1)}s` : '运行中'}
-                      {expanded ? ' ▲' : ' ▼'}
-                    </Text>
+        {isRunning || tools.length > 0 ? (
+          <Pressable
+            onPress={onToggleGroup}
+            style={({ pressed }) => [
+              styles.toolSummaryPill,
+              {
+                backgroundColor: surfaceBg,
+                borderColor: surfaceBorder,
+                opacity: pressed ? 0.7 : 1,
+              },
+            ]}>
+            {isRunning ? <ActivityIndicator size="small" color={theme.accent} /> : null}
+            <Text style={[styles.toolSummaryText, { color: theme.textSecondary }]} numberOfLines={1}>
+              {isRunning
+                ? lastTool
+                  ? `正在执行 ${lastTool.name}…`
+                  : '思考并准备工具…'
+                : `已执行 ${tools.length} 个步骤`}
+            </Text>
+            {tools.length > 0 ? (
+              <NavIcon
+                name={groupExpanded ? 'chevron.up' : 'chevron.down'}
+                fallback={groupExpanded ? '▴' : '▾'}
+                size={11}
+                color={theme.textSecondary}
+              />
+            ) : null}
+          </Pressable>
+        ) : (
+          <Text style={[styles.assistantBrand, { color: theme.textSecondary }]}>Antigravity</Text>
+        )}
+      </View>
+
+      {/* Expandable Tool Timeline */}
+      {groupExpanded && tools.length > 0 ? (
+        <View style={styles.toolsWrap}>
+          {tools.map((tool: BridgeToolCall) => {
+            const key = `${message.id}-${tool.stepIndex}`;
+            const expanded = Boolean(expandedTools[key]);
+            const icon = tool.error ? '❌' : tool.state === 'DONE' ? '✅' : '⏳';
+            return (
+              <Pressable
+                key={key}
+                onPress={() => onToggleTool(key)}
+                style={[
+                  styles.toolCard,
+                  { backgroundColor: surfaceBg, borderColor: surfaceBorder },
+                ]}>
+                <View style={styles.toolHeader}>
+                  <Text style={[styles.toolTitle, { color: theme.text }]}>
+                    {icon} {tool.name}
+                  </Text>
+                  <Text style={[styles.toolDuration, { color: theme.textSecondary }]}>
+                    {tool.durationSeconds !== null ? `${tool.durationSeconds.toFixed(1)}s` : '运行中'}
+                    {expanded ? ' ▲' : ' ▼'}
+                  </Text>
+                </View>
+                {expanded ? (
+                  <View style={styles.toolDetail}>
+                    {tool.paramsSummary ? (
+                      <Text
+                        style={[
+                          styles.toolDetailText,
+                          { color: theme.textSecondary, fontFamily: Fonts.mono },
+                        ]}>
+                        参数：{tool.paramsSummary}
+                      </Text>
+                    ) : null}
+                    {tool.outputPreview ? (
+                      <Text
+                        style={[
+                          styles.toolDetailText,
+                          { color: theme.textSecondary, fontFamily: Fonts.mono },
+                        ]}>
+                        输出：{tool.outputPreview}
+                      </Text>
+                    ) : null}
+                    {tool.error ? (
+                      <Text style={[styles.toolDetailText, { color: theme.danger }]}>
+                        错误：{tool.error}
+                      </Text>
+                    ) : null}
                   </View>
-                  {expanded ? (
-                    <View style={styles.toolDetail}>
-                      {tool.paramsSummary ? (
-                        <Text
-                          style={[
-                            styles.toolDetailText,
-                            { color: theme.textSecondary, fontFamily: Fonts.mono },
-                          ]}>
-                          参数：{tool.paramsSummary}
-                        </Text>
-                      ) : null}
-                      {tool.outputPreview ? (
-                        <Text
-                          style={[
-                            styles.toolDetailText,
-                            { color: theme.textSecondary, fontFamily: Fonts.mono },
-                          ]}>
-                          输出：{tool.outputPreview}
-                        </Text>
-                      ) : null}
-                      {tool.error ? (
-                        <Text style={[styles.toolDetailText, { color: theme.danger }]}>
-                          错误：{tool.error}
-                        </Text>
-                      ) : null}
-                    </View>
-                  ) : null}
-                </Pressable>
-              );
-            })}
-          </View>
-        ) : null}
+                ) : null}
+              </Pressable>
+            );
+          })}
+        </View>
+      ) : null}
 
-        {message.content ? (
-          <Text style={[styles.assistantText, { color: theme.text }]} selectable>
-            {message.content}
+      {/* Editorial Markdown Prose */}
+      {message.content ? (
+        <ChatMarkdown content={message.content} />
+      ) : isRunning ? (
+        <Text style={[styles.thinkingText, { color: theme.textSecondary }]}>思考中…</Text>
+      ) : null}
+
+      {warnings.length > 0 ? (
+        <View style={[styles.noticeBox, { backgroundColor: theme.warningSoft }]}>
+          <Text style={[styles.noticeText, { color: theme.warning }]}>
+            {warnings.join('\n')}
+            {warnings.some((w) => /denied|permission/i.test(w))
+              ? '\n提示：如该任务需自动执行受限命令，可在底部将模式切换为「全自动」。'
+              : ''}
           </Text>
-        ) : isRunning ? (
-          <Text style={[styles.placeholderText, { color: theme.textSecondary }]}>
-            等待模型输出…
-          </Text>
-        ) : null}
+        </View>
+      ) : null}
 
-        {warnings.length > 0 ? (
-          <View style={[styles.noticeBox, { backgroundColor: theme.warningSoft }]}>
-            <Text style={[styles.noticeText, { color: theme.warning }]}>
-              {warnings.join('\n')}
-              {warnings.some((w) => /denied|permission/i.test(w))
-                ? '\n提示：如该任务需自动执行受限命令，可在顶部将模式切换为「全自动」。'
-                : ''}
-            </Text>
-          </View>
-        ) : null}
+      {message.error ? (
+        <View style={[styles.noticeBox, { backgroundColor: theme.dangerSoft }]}>
+          <Text style={[styles.noticeText, { color: theme.danger }]}>{message.error}</Text>
+        </View>
+      ) : null}
 
-        {message.error ? (
-          <View style={[styles.noticeBox, { backgroundColor: theme.dangerSoft }]}>
-            <Text style={[styles.noticeText, { color: theme.danger }]}>{message.error}</Text>
-          </View>
-        ) : null}
+      {/* Subtle Footer Actions */}
+      {!isRunning ? (
+        <View style={styles.assistantFooter}>
+          {message.content ? (
+            <Pressable
+              onPress={() => void handleCopyAssistant()}
+              hitSlop={8}
+              style={({ pressed }) => [styles.copyAction, { opacity: pressed ? 0.6 : 1 }]}>
+              <NavIcon
+                name={copiedMsg ? 'checkmark' : 'doc.on.doc'}
+                fallback={copiedMsg ? '✓' : '❐'}
+                size={12}
+                color={theme.textSecondary}
+              />
+              <Text style={[styles.copyActionText, { color: theme.textSecondary }]}>
+                {copiedMsg ? '已复制' : '复制'}
+              </Text>
+            </Pressable>
+          ) : null}
 
-        {!isRunning ? (
           <Text style={[styles.assistantMeta, { color: theme.textSecondary }]}>
             {message.status === 'CANCELED' ? '已停止' : message.status === 'ERROR' ? '异常结束' : '已完成'}
             {message.durationSeconds !== null && message.durationSeconds !== undefined
@@ -1275,8 +1518,8 @@ function MessageBubble({
               : ''}
             {message.usage?.total_tokens ? ` · ${message.usage.total_tokens} tokens` : ''}
           </Text>
-        ) : null}
-      </View>
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -1285,162 +1528,174 @@ const styles = StyleSheet.create({
   flex: {
     flex: 1,
   },
-  headerContainer: {
+  topBar: {
+    height: 50,
     paddingHorizontal: Spacing.three,
-    paddingBottom: 10,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    gap: 10,
-  },
-  headerTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  headerTitle: {
-    fontSize: 22,
-    fontWeight: '700',
-    letterSpacing: -0.3,
-    flexShrink: 1,
+  iconCircleBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
   },
-  statusBadge: {
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 999,
-    flexShrink: 0,
+  drawerDot: {
+    position: 'absolute',
+    top: 6,
+    right: 6,
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    borderWidth: 1.5,
   },
-  statusBadgeText: {
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  headerActions: {
+  modelPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-  },
-  headerBtn: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 10,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  headerBtnText: {
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  chipsScroll: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  configChip: {
-    paddingHorizontal: 10,
-    paddingVertical: 6,
+    gap: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
     borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-    maxWidth: 200,
+    maxWidth: '64%',
   },
-  configChipText: {
-    fontSize: 12,
+  modelPillText: {
+    fontSize: 15,
     fontWeight: '600',
+    flexShrink: 1,
   },
   chatScrollContent: {
     paddingHorizontal: Spacing.three,
-    paddingVertical: Spacing.three,
+    paddingTop: Spacing.three,
+    paddingBottom: Spacing.four,
     alignItems: 'center',
     flexGrow: 1,
   },
   chatInner: {
     width: '100%',
     maxWidth: MaxContentWidth,
+    gap: 20,
+    flexGrow: 1,
+  },
+  emptyStage: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingVertical: Spacing.four,
     gap: 12,
   },
-  onboardingCard: {
+  heroEmblem: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 4,
+  },
+  heroTitle: {
+    fontSize: 22,
+    fontWeight: '700',
+    letterSpacing: -0.3,
+    textAlign: 'center',
+  },
+  heroSub: {
+    fontSize: 14,
+    lineHeight: 21,
+    textAlign: 'center',
+    maxWidth: 320,
+  },
+  heroMeta: {
+    fontSize: 13,
+    fontWeight: '500',
+  },
+  emptyActions: {
+    width: '100%',
+    maxWidth: 320,
+    gap: 10,
+    marginTop: 8,
+  },
+  suggestionGrid: {
+    width: '100%',
+    gap: 10,
+    marginTop: 12,
+  },
+  suggestionCard: {
     borderRadius: 16,
     borderWidth: StyleSheet.hairlineWidth,
-    padding: Spacing.three,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
     gap: 12,
   },
-  onboardingTitle: {
-    fontSize: 18,
-    fontWeight: '700',
-  },
-  onboardingDesc: {
-    fontSize: 14,
-    lineHeight: 20,
-  },
-  onboardingBtns: {
-    gap: 10,
-    marginTop: 4,
-  },
-  quickLabel: {
-    fontSize: 12,
-    fontWeight: '600',
-    marginTop: 4,
-  },
-  quickList: {
-    gap: 8,
-  },
-  quickChip: {
-    borderRadius: 12,
-    borderWidth: 1,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-  },
-  quickChipText: {
-    fontSize: 14,
-    fontWeight: '600',
+  suggestionText: {
+    fontSize: 15,
+    fontWeight: '500',
+    lineHeight: 21,
+    flex: 1,
   },
   userRow: {
     flexDirection: 'row',
     justifyContent: 'flex-end',
   },
   userBubble: {
-    maxWidth: '86%',
-    borderRadius: 16,
-    borderBottomRightRadius: 4,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    gap: 4,
+    maxWidth: '82%',
+    borderRadius: 22,
+    borderBottomRightRadius: 6,
+    paddingHorizontal: 16,
+    paddingVertical: 11,
   },
   userText: {
-    color: '#FFFFFF',
-    fontSize: 15,
-    lineHeight: 21,
+    fontSize: 16,
+    lineHeight: 23,
   },
-  userTime: {
-    color: 'rgba(255,255,255,0.75)',
-    fontSize: 11,
-    alignSelf: 'flex-end',
-  },
-  assistantRow: {
-    flexDirection: 'row',
-    justifyContent: 'flex-start',
-  },
-  assistantCard: {
+  assistantProse: {
     width: '100%',
-    borderRadius: 16,
-    borderBottomLeftRadius: 4,
-    borderWidth: StyleSheet.hairlineWidth,
-    padding: 14,
     gap: 10,
   },
-  runningBanner: {
+  assistantTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
   },
-  runningText: {
+  assistantAvatar: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  assistantBrand: {
     fontSize: 13,
     fontWeight: '600',
+  },
+  toolSummaryPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+    maxWidth: '86%',
+  },
+  toolSummaryText: {
+    fontSize: 12,
+    fontWeight: '600',
+    flexShrink: 1,
   },
   toolsWrap: {
     gap: 6,
   },
   toolCard: {
-    borderRadius: 10,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
     gap: 6,
   },
   toolHeader: {
@@ -1463,85 +1718,126 @@ const styles = StyleSheet.create({
     fontSize: 11,
     lineHeight: 16,
   },
-  assistantText: {
+  thinkingText: {
     fontSize: 15,
-    lineHeight: 22,
-  },
-  placeholderText: {
-    fontSize: 13,
     fontStyle: 'italic',
   },
   noticeBox: {
-    borderRadius: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-  },
-  noticeText: {
-    fontSize: 12,
-    lineHeight: 17,
-    fontWeight: '500',
-  },
-  assistantMeta: {
-    fontSize: 11,
-  },
-  composerContainer: {
-    alignSelf: 'center',
-    width: '94%',
-    maxWidth: MaxContentWidth,
-    borderWidth: 1,
-    borderRadius: 18,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    marginTop: 6,
-  },
-  composerInner: {
-    width: '100%',
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-    gap: 8,
-  },
-  composerInput: {
-    flex: 1,
-    borderWidth: 1,
     borderRadius: 12,
     paddingHorizontal: 12,
     paddingVertical: 9,
-    fontSize: 15,
-    minHeight: 40,
-    maxHeight: 110,
   },
-  sendButton: {
-    borderRadius: 12,
-    paddingHorizontal: 16,
-    height: 40,
-    justifyContent: 'center',
+  noticeText: {
+    fontSize: 13,
+    lineHeight: 18,
+    fontWeight: '500',
+  },
+  assistantFooter: {
+    flexDirection: 'row',
     alignItems: 'center',
-    minWidth: 66,
+    gap: 14,
+    paddingTop: 2,
   },
-  modalScrollContent: {
-    gap: 12,
-    paddingBottom: 8,
+  copyAction: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
   },
-  sendButtonText: {
-    color: '#FFFFFF',
-    fontSize: 14,
-    fontWeight: '700',
+  copyActionText: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  assistantMeta: {
+    fontSize: 12,
+  },
+  composerPill: {
+    alignSelf: 'center',
+    width: '94%',
+    maxWidth: MaxContentWidth,
+    borderRadius: 26,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 14,
+    paddingTop: 10,
+    paddingBottom: 10,
+    marginTop: 4,
+    gap: 8,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.06,
+    shadowRadius: 8,
+    elevation: 2,
+  },
+  composerInput: {
+    fontSize: 16,
+    lineHeight: 22,
+    minHeight: 34,
+    maxHeight: 120,
+    paddingHorizontal: 4,
+    paddingVertical: 2,
+  },
+  composerToolbar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  composerLeftChips: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flex: 1,
+  },
+  miniChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+    maxWidth: 148,
+  },
+  miniChipText: {
+    fontSize: 12,
+    fontWeight: '600',
+    flexShrink: 1,
+  },
+  composerRightActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  dismissKeyBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  circleSendBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   primaryButton: {
-    borderRadius: 12,
-    paddingVertical: 13,
+    borderRadius: 999,
+    paddingVertical: 14,
+    paddingHorizontal: 20,
     alignItems: 'center',
     justifyContent: 'center',
   },
   primaryButtonText: {
-    color: '#FFFFFF',
     fontSize: 15,
     fontWeight: '700',
   },
   secondaryButton: {
-    borderRadius: 12,
-    borderWidth: 1,
-    paddingVertical: 11,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingVertical: 12,
+    paddingHorizontal: 18,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1551,18 +1847,22 @@ const styles = StyleSheet.create({
   },
   modalBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.5)',
+    backgroundColor: 'rgba(0,0,0,0.48)',
     justifyContent: 'flex-end',
   },
   modalSheet: {
-    borderTopLeftRadius: 22,
-    borderTopRightRadius: 22,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
     padding: Spacing.three,
     paddingBottom: 34,
     gap: 12,
   },
   modalTall: {
-    maxHeight: '78%',
+    maxHeight: '80%',
+  },
+  modalScrollContent: {
+    gap: 12,
+    paddingBottom: 8,
   },
   modalHeader: {
     flexDirection: 'row',
@@ -1572,7 +1872,7 @@ const styles = StyleSheet.create({
   modalHeaderRight: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 16,
+    gap: 12,
   },
   modalTitle: {
     fontSize: 18,
@@ -1616,21 +1916,55 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     lineHeight: 18,
   },
+  drawerBackdrop: {
+    flex: 1,
+    flexDirection: 'row',
+    backgroundColor: 'rgba(0,0,0,0.42)',
+  },
+  drawerPanel: {
+    width: '84%',
+    maxWidth: 360,
+    height: '100%',
+    paddingHorizontal: Spacing.three,
+    borderRightWidth: StyleSheet.hairlineWidth,
+    gap: 12,
+  },
+  drawerDismissArea: {
+    flex: 1,
+  },
+  drawerHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  drawerNewBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
+  drawerNewText: {
+    fontSize: 13,
+    fontWeight: '600',
+  },
   sessionsList: {
-    gap: 10,
+    gap: 6,
     paddingBottom: 16,
   },
   sessionRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    borderWidth: 1,
+    borderWidth: StyleSheet.hairlineWidth,
     borderRadius: 12,
-    padding: 12,
-    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    gap: 8,
   },
   sessionMain: {
     flex: 1,
-    gap: 3,
+    gap: 2,
   },
   sessionTitleRow: {
     flexDirection: 'row',
@@ -1638,29 +1972,61 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   liveDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
   },
   sessionTitle: {
     fontSize: 15,
-    fontWeight: '700',
+    fontWeight: '600',
     flexShrink: 1,
   },
   sessionMeta: {
     fontSize: 12,
   },
-  sessionPreview: {
-    fontSize: 12,
+  deleteIconBtn: {
+    padding: 6,
   },
-  deleteBtn: {
+  drawerFooterCard: {
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  drawerFooterInfo: {
+    flex: 1,
+    gap: 2,
+  },
+  drawerConnRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  connDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+  },
+  drawerConnTitle: {
+    fontSize: 13,
+    fontWeight: '600',
+    flexShrink: 1,
+  },
+  drawerConnSub: {
+    fontSize: 11,
+  },
+  drawerConnBtn: {
     paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 8,
+    paddingVertical: 7,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
   },
-  deleteBtnText: {
+  drawerConnBtnText: {
     fontSize: 12,
-    fontWeight: '700',
+    fontWeight: '600',
   },
   pickerItem: {
     borderWidth: 1,

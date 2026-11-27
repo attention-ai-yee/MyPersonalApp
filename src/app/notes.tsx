@@ -4,6 +4,7 @@ import { useCallback, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Keyboard,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -100,6 +101,7 @@ export default function NotesScreen() {
       return;
     }
 
+    Keyboard.dismiss();
     setSaving(true);
     setBanner(null);
     try {
@@ -163,6 +165,7 @@ export default function NotesScreen() {
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView
         style={styles.flex}
+        keyboardDismissMode="interactive"
         keyboardShouldPersistTaps="handled"
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} />}
         contentContainerStyle={[
