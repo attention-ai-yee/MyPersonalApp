@@ -99,11 +99,24 @@ jobs:
           fi
           echo "Packaged app bundle: $APP_BUNDLE"
           ls -la "$APP_BUNDLE"
-          if [ ! -f "$APP_BUNDLE/main.jsbundle" ]; then
-            echo "::error::main.jsbundle missing inside $APP_BUNDLE (Release JS bundle was not embedded!)"
+          JS_BUNDLE=""
+          if [ -f "$APP_BUNDLE/main.jsbundle" ]; then
+            JS_BUNDLE="$APP_BUNDLE/main.jsbundle"
+          elif [ -f "$APP_BUNDLE/app.bundle" ]; then
+            JS_BUNDLE="$APP_BUNDLE/app.bundle"
+          else
+            echo "::error::Neither main.jsbundle nor app.bundle found inside $APP_BUNDLE (Release JS bundle was not embedded!)"
             exit 1
           fi
-          ls -lh "$APP_BUNDLE/main.jsbundle"
+          ls -lh "$JS_BUNDLE"
+          if [ -f "$APP_BUNDLE/Expo.plist" ]; then
+            echo "Found Expo.plist:"
+            plutil -p "$APP_BUNDLE/Expo.plist" || true
+          fi
+          if [ -f "$APP_BUNDLE/app.manifest" ]; then
+            echo "Found app.manifest:"
+            ls -lh "$APP_BUNDLE/app.manifest"
+          fi
           ditto -c -k --keepParent Payload MyPersonalApp.ipa
           ls -lh MyPersonalApp.ipa
 

@@ -17,6 +17,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { BottomTabInset, Fonts, MaxContentWidth, Spacing } from '@/constants/theme';
+import { loadBridgeConfig } from '@/db/bridge-client';
 import {
   exportBackupPayload,
   getDatabaseStats,
@@ -26,6 +27,13 @@ import {
   type AcceptanceCheckItem,
   type DatabaseStats,
 } from '@/db/database';
+import {
+  buildOtaManifestUrl,
+  checkAndApplyOtaUpdate,
+  getOtaSnapshot,
+  syncOtaEndpointFromBridge,
+  type OtaSnapshot,
+} from '@/db/ota-client';
 import {
   clearSecretMemo,
   readSecretMemo,
@@ -53,6 +61,9 @@ export default function BackupAndVerifyScreen() {
   const [stats, setStats] = useState<DatabaseStats | null>(null);
   const [checks, setChecks] = useState<AcceptanceCheckItem[]>([]);
   const [vault, setVault] = useState<SecureVaultState>({ available: false, value: null });
+  const [otaSnapshot, setOtaSnapshot] = useState<OtaSnapshot>(() => getOtaSnapshot());
+  const [otaBridgeUrl, setOtaBridgeUrl] = useState('');
+  const [otaBusy, setOtaBusy] = useState(false);
 
   const [secretInput, setSecretInput] = useState('');
   const [backupJsonInput, setBackupJsonInput] = useState('');
@@ -62,14 +73,18 @@ export default function BackupAndVerifyScreen() {
   } | null>(null);
 
   const loadAll = useCallback(async () => {
-    const [nextStats, nextChecks, nextVault] = await Promise.all([
+    const [nextStats, nextChecks, nextVault, bridgeCfg] = await Promise.all([
       getDatabaseStats(),
       listAcceptanceChecks(),
       readSecretMemo(),
+      loadBridgeConfig(),
     ]);
+    syncOtaEndpointFromBridge(bridgeCfg);
     setStats(nextStats);
     setChecks(nextChecks);
     setVault(nextVault);
+    setOtaSnapshot(getOtaSnapshot());
+    setOtaBridgeUrl(buildOtaManifestUrl(bridgeCfg.url));
   }, []);
 
   useFocusEffect(
@@ -210,6 +225,24 @@ export default function BackupAndVerifyScreen() {
     }
   };
 
+  const handleCheckOtaUpdate = async () => {
+    if (otaBusy) return;
+    setOtaBusy(true);
+    try {
+      const bridgeCfg = await loadBridgeConfig();
+      const outcome = await checkAndApplyOtaUpdate(bridgeCfg, (msg) => {
+        setStatusMessage({ kind: 'success', text: msg });
+      });
+      setStatusMessage({
+        kind: outcome.status === 'error' || outcome.status === 'unavailable' ? 'error' : 'success',
+        text: outcome.message,
+      });
+      setOtaSnapshot(getOtaSnapshot());
+    } finally {
+      setOtaBusy(false);
+    }
+  };
+
   const runtimeMode =
     Platform.OS === 'web'
       ? 'Web 预览'
@@ -221,7 +254,10 @@ export default function BackupAndVerifyScreen() {
 
   const checkedCount = checks.filter((c) => c.checked).length;
   const contentPaddingTop = Platform.OS === 'web' ? Spacing.six + Spacing.three : insets.top + Spacing.three;
-  const contentPaddingBottom = insets.bottom + BottomTabInset + Spacing.four;
+  const contentPaddingBottom =
+    Platform.OS === 'ios' && insets.bottom >= 60
+      ? insets.bottom + Spacing.three
+      : insets.bottom + BottomTabInset + Spacing.four;
 
   return (
     <ScrollView
@@ -257,6 +293,51 @@ export default function BackupAndVerifyScreen() {
             </Text>
           </View>
         ) : null}
+
+        {/* OTA Hot Update Card */}
+        <View
+          style={[
+            styles.card,
+            { backgroundColor: theme.backgroundElement, borderColor: theme.border },
+          ]}>
+          <View style={styles.rowBetween}>
+            <Text style={[styles.sectionTitle, { color: theme.text }]}>OTA 热更新（自托管 Bridge）</Text>
+            <Text
+              style={[
+                styles.progressBadge,
+                { color: otaSnapshot.isEnabled ? theme.success : theme.textSecondary },
+              ]}>
+              {otaSnapshot.isEnabled ? '已启用' : '未启用'}
+            </Text>
+          </View>
+          <Text style={[styles.helperText, { color: theme.textSecondary }]}>
+            装好含 OTA 的原生壳后，以后界面与 JS 功能改动无需重新打 IPA，电脑发布后点一下即可 3 秒热更新。
+          </Text>
+          <InfoRow label="Runtime 版本" value={otaSnapshot.runtimeVersion} mono />
+          <InfoRow
+            label="当前运行包"
+            value={
+              otaSnapshot.isEmbeddedLaunch
+                ? '内置原生包'
+                : otaSnapshot.updateId
+                  ? otaSnapshot.updateId.slice(0, 18)
+                  : '-'
+            }
+            mono
+          />
+          <InfoRow label="更新通道" value={otaBridgeUrl || '未配对 Bridge'} mono />
+          <Pressable
+            onPress={() => void handleCheckOtaUpdate()}
+            disabled={otaBusy}
+            style={({ pressed }) => [
+              styles.flexButton,
+              { backgroundColor: theme.accent, opacity: pressed || otaBusy ? 0.7 : 1 },
+            ]}>
+            <Text style={styles.buttonLightText}>
+              {otaBusy ? '正在检查热更新...' : '检查并应用热更新'}
+            </Text>
+          </Pressable>
+        </View>
 
         {/* Acceptance Checklist */}
         <View

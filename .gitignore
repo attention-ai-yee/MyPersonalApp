@@ -43,6 +43,7 @@ yarn-error.*
 *.sqlite3
 bridge/.bridge-secret.json
 bridge/data/
+bridge/ota/
 
 # local iOS build artifacts
 /build

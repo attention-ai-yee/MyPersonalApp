@@ -45,6 +45,7 @@ import {
   type BridgeSessionSummary,
   type BridgeToolCall,
 } from '@/db/bridge-client';
+import { checkAndApplyOtaUpdate, syncOtaEndpointFromBridge } from '@/db/ota-client';
 import { useTheme } from '@/hooks/use-theme';
 
 const MODE_OPTIONS: ReadonlyArray<{ value: BridgeMode; short: string; label: string; desc: string }> = [
@@ -169,6 +170,8 @@ export default function RemoteControlScreen() {
   const [sessionsVisible, setSessionsVisible] = useState(false);
   const [pickerType, setPickerType] = useState<'workspace' | 'model' | 'mode' | null>(null);
   const [keyboardVisible, setKeyboardVisible] = useState(false);
+  const [otaChecking, setOtaChecking] = useState(false);
+  const [otaStatusText, setOtaStatusText] = useState<string | null>(null);
 
   const canvasBg = isDark ? '#0D0D0F' : '#FFFFFF';
   const surfaceBg = isDark ? '#1C1C1E' : '#F4F4F6';
@@ -319,6 +322,7 @@ export default function RemoteControlScreen() {
         setConfig(loaded);
         setUrlInput(loaded.url);
         setTokenInput(loaded.token);
+        syncOtaEndpointFromBridge(loaded);
         await connectAndSync(loaded, activeSession?.id);
       })();
 
@@ -350,7 +354,17 @@ export default function RemoteControlScreen() {
 
   const openSessionsDrawer = () => {
     Keyboard.dismiss();
+    setOtaStatusText(null);
     setSessionsVisible(true);
+  };
+
+  const handleCheckOta = async () => {
+    if (otaChecking) return;
+    setOtaChecking(true);
+    setOtaStatusText('检查更新中…');
+    const result = await checkAndApplyOtaUpdate(config, (msg) => setOtaStatusText(msg));
+    setOtaChecking(false);
+    setOtaStatusText(result.message);
   };
 
   const openPickerModal = (type: 'workspace' | 'model' | 'mode') => {
@@ -546,6 +560,7 @@ export default function RemoteControlScreen() {
         defaultCwd: config.defaultCwd || info.defaultCwd,
       });
       setConfig(saved);
+      syncOtaEndpointFromBridge(saved);
       setPairingFeedback({
         kind: 'success',
         text: `连接成功！主机 ${info.hostName} · agy v${info.agyVersion}`,
@@ -1185,6 +1200,30 @@ export default function RemoteControlScreen() {
                 })
               )}
             </ScrollView>
+
+            <Pressable
+              onPress={() => void handleCheckOta()}
+              disabled={otaChecking}
+              style={({ pressed }) => [
+                styles.drawerOtaBtn,
+                {
+                  backgroundColor: surfaceBg,
+                  borderColor: surfaceBorder,
+                  opacity: pressed || otaChecking ? 0.7 : 1,
+                },
+              ]}>
+              <View style={styles.drawerOtaLeft}>
+                <NavIcon name="arrow.triangle.2.circlepath" fallback="↻" size={14} color={theme.accent} />
+                <Text style={[styles.drawerOtaTitle, { color: theme.text }]} numberOfLines={1}>
+                  {otaChecking ? '检查热更新中…' : '检查热更新 (OTA)'}
+                </Text>
+              </View>
+              {otaStatusText ? (
+                <Text style={[styles.drawerOtaSub, { color: theme.textSecondary }]} numberOfLines={2}>
+                  {otaStatusText}
+                </Text>
+              ) : null}
+            </Pressable>
 
             <View
               style={[
@@ -2029,6 +2068,26 @@ const styles = StyleSheet.create({
   drawerConnBtnText: {
     fontSize: 12,
     fontWeight: '600',
+  },
+  drawerOtaBtn: {
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    gap: 4,
+  },
+  drawerOtaLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  drawerOtaTitle: {
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  drawerOtaSub: {
+    fontSize: 11,
+    lineHeight: 15,
   },
   pickerItem: {
     borderWidth: 1,

@@ -7,6 +7,14 @@
     "icon": "./assets/images/icon.png",
     "scheme": "mypersonalapp",
     "userInterfaceStyle": "automatic",
+    "runtimeVersion": "1.0.0",
+    "updates": {
+      "enabled": true,
+      "url": "http://192.168.31.124:8787/ota/manifest",
+      "checkAutomatically": "ON_LOAD",
+      "fallbackToCacheTimeout": 0,
+      "disableAntiBrickingMeasures": true
+    },
     "ios": {
       "icon": "./assets/expo.icon",
       "bundleIdentifier": "com.attentionaiyee.mypersonalapp",

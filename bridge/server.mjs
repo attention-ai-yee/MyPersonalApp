@@ -21,6 +21,8 @@ const AGY_BIN =
 const SECRET_FILE = path.join(__dirname, '.bridge-secret.json');
 const DATA_DIR = path.join(__dirname, 'data');
 const SESSIONS_FILE = path.join(DATA_DIR, 'sessions.json');
+const OTA_DIR = path.join(__dirname, 'ota');
+const APP_JSON_FILE = path.resolve(__dirname, '..', 'app.json');
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
@@ -601,6 +603,98 @@ function requireAuth(req, urlObj) {
   return safeCompareToken(bearer) || safeCompareToken(queryToken);
 }
 
+const OTA_MIME_TYPES = {
+  '.js': 'application/javascript; charset=utf-8',
+  '.bundle': 'application/javascript; charset=utf-8',
+  '.hbc': 'application/javascript',
+  '.json': 'application/json; charset=utf-8',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+  '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.css': 'text/css; charset=utf-8',
+};
+
+function sanitizeOtaSegment(raw, fallback = '') {
+  const val = String(raw || '').trim();
+  if (!val || val === '.' || val === '..') return fallback;
+  if (!/^[a-zA-Z0-9._-]+$/.test(val)) return fallback;
+  return val;
+}
+
+function getRequestOrigin(req) {
+  const fwdProto = req.headers['x-forwarded-proto'];
+  const proto =
+    typeof fwdProto === 'string' && fwdProto.trim()
+      ? fwdProto.split(',')[0].trim()
+      : 'http';
+  const fwdHost = req.headers['x-forwarded-host'];
+  const host =
+    typeof fwdHost === 'string' && fwdHost.trim()
+      ? fwdHost.split(',')[0].trim()
+      : req.headers.host || `${LAN_IP}:${PORT}`;
+  return `${proto}://${host}`;
+}
+
+function readDefaultRuntimeVersion() {
+  try {
+    if (fs.existsSync(APP_JSON_FILE)) {
+      const appCfg = JSON.parse(fs.readFileSync(APP_JSON_FILE, 'utf8'));
+      const rv = appCfg?.expo?.runtimeVersion;
+      if (typeof rv === 'string' && rv.trim()) return rv.trim();
+    }
+  } catch {
+    // fallback below
+  }
+  return '1.0.0';
+}
+
+function readOtaTemplate(runtimeVersion, platform) {
+  const tplPath = path.join(OTA_DIR, runtimeVersion, platform, 'manifest-template.json');
+  if (!fs.existsSync(tplPath)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(tplPath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function sendMultipartPart(res, headers, partName, bodyStr) {
+  const boundary = `expo-ota-${crypto.randomBytes(10).toString('hex')}`;
+  const payload =
+    `--${boundary}\r\n` +
+    `Content-Disposition: form-data; name="${partName}"\r\n` +
+    `Content-Type: application/json; charset=utf-8\r\n\r\n` +
+    `${bodyStr}\r\n` +
+    `--${boundary}--\r\n`;
+  res.writeHead(200, {
+    ...headers,
+    'Content-Type': `multipart/mixed; boundary=${boundary}`,
+  });
+  res.end(payload);
+}
+
+function sendOtaNoUpdate(res, acceptHeader) {
+  const baseHeaders = {
+    'expo-protocol-version': '1',
+    'expo-sfv-version': '0',
+    'cache-control': 'private, max-age=0',
+    'Access-Control-Allow-Origin': '*',
+  };
+  if (String(acceptHeader || '').toLowerCase().includes('multipart/')) {
+    sendMultipartPart(res, baseHeaders, 'directive', JSON.stringify({ type: 'noUpdateAvailable' }));
+    return;
+  }
+  res.writeHead(204, baseHeaders);
+  res.end();
+}
+
 function serializeSessionSummary(session) {
   const activeRun = findActiveRunForSession(session.id);
   const lastMsg = session.messages[session.messages.length - 1] || null;
@@ -647,6 +741,121 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (req.method === 'GET' && pathname === '/ota/manifest') {
+    if (!requireAuth(req, urlObj)) {
+      sendJson(res, 401, { ok: false, error: 'Unauthorized' });
+      return;
+    }
+
+    const platform = sanitizeOtaSegment(req.headers['expo-platform'] || 'ios', 'ios');
+    const runtimeVersion = sanitizeOtaSegment(
+      req.headers['expo-runtime-version'] || readDefaultRuntimeVersion(),
+      '1.0.0'
+    );
+    const currentUpdateId = String(req.headers['expo-current-update-id'] || '').trim().toLowerCase();
+    const acceptHeader = String(req.headers.accept || '').toLowerCase();
+
+    const tpl = readOtaTemplate(runtimeVersion, platform);
+    if (!tpl || !tpl.id || !tpl.launchAsset?.relPath) {
+      sendOtaNoUpdate(res, acceptHeader);
+      return;
+    }
+
+    if (currentUpdateId && currentUpdateId === String(tpl.id).toLowerCase()) {
+      sendOtaNoUpdate(res, acceptHeader);
+      return;
+    }
+
+    const origin = getRequestOrigin(req);
+    const makeAssetUrl = (relPath) => {
+      const encodedRel = String(relPath)
+        .split('/')
+        .filter(Boolean)
+        .map((seg) => encodeURIComponent(seg))
+        .join('/');
+      return `${origin}/ota/assets/${encodeURIComponent(runtimeVersion)}/${encodeURIComponent(platform)}/${encodedRel}?token=${encodeURIComponent(AUTH_TOKEN)}`;
+    };
+
+    const manifest = {
+      id: tpl.id,
+      createdAt: tpl.createdAt,
+      runtimeVersion: tpl.runtimeVersion || runtimeVersion,
+      launchAsset: {
+        hash: tpl.launchAsset.hash,
+        key: tpl.launchAsset.key,
+        contentType: tpl.launchAsset.contentType || 'application/javascript',
+        url: makeAssetUrl(tpl.launchAsset.relPath),
+      },
+      assets: Array.isArray(tpl.assets)
+        ? tpl.assets.map((asset) => ({
+            hash: asset.hash,
+            key: asset.key,
+            contentType: asset.contentType || 'application/octet-stream',
+            fileExtension: asset.fileExtension,
+            url: makeAssetUrl(asset.relPath),
+          }))
+        : [],
+      metadata: tpl.metadata || {},
+      extra: tpl.extra || {},
+    };
+
+    const baseHeaders = {
+      'expo-protocol-version': '1',
+      'expo-sfv-version': '0',
+      'cache-control': 'private, max-age=0',
+      'Access-Control-Allow-Origin': '*',
+    };
+    const manifestJson = JSON.stringify(manifest);
+
+    if (acceptHeader.includes('multipart/')) {
+      sendMultipartPart(res, baseHeaders, 'manifest', manifestJson);
+      return;
+    }
+
+    res.writeHead(200, {
+      ...baseHeaders,
+      'Content-Type': 'application/expo+json; charset=utf-8',
+    });
+    res.end(manifestJson);
+    return;
+  }
+
+  const otaAssetMatch = pathname.match(/^\/ota\/assets\/([^/]+)\/([^/]+)\/(.+)$/);
+  if (req.method === 'GET' && otaAssetMatch) {
+    if (!requireAuth(req, urlObj)) {
+      sendJson(res, 401, { ok: false, error: 'Unauthorized' });
+      return;
+    }
+    const runtimeVersion = sanitizeOtaSegment(decodeURIComponent(otaAssetMatch[1]));
+    const platform = sanitizeOtaSegment(decodeURIComponent(otaAssetMatch[2]));
+    if (!runtimeVersion || !platform) {
+      sendJson(res, 400, { ok: false, error: 'Invalid OTA path' });
+      return;
+    }
+    const relSegments = otaAssetMatch[3].split('/').map((s) => decodeURIComponent(s));
+    if (relSegments.some((s) => !s || s === '.' || s === '..' || s.includes('\\'))) {
+      sendJson(res, 400, { ok: false, error: 'Invalid OTA asset path' });
+      return;
+    }
+    const baseDir = path.resolve(OTA_DIR, runtimeVersion, platform);
+    const filePath = path.resolve(baseDir, ...relSegments);
+    if (!filePath.startsWith(`${baseDir}${path.sep}`) || !fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+      sendJson(res, 404, { ok: false, error: 'OTA asset not found' });
+      return;
+    }
+    const ext = path.extname(filePath).toLowerCase();
+    const contentType = OTA_MIME_TYPES[ext] || 'application/octet-stream';
+    const stat = fs.statSync(filePath);
+    res.writeHead(200, {
+      'Content-Type': contentType,
+      'Content-Length': stat.size,
+      'Cache-Control': 'public, max-age=31536000, immutable',
+      'Access-Control-Allow-Origin': '*',
+    });
+    fs.createReadStream(filePath).pipe(res);
+    return;
+  }
+
   if (pathname.startsWith('/api/')) {
     if (!requireAuth(req, urlObj)) {
       sendJson(res, 401, { ok: false, error: '未授权：请核对配对 Token 是否正确' });
@@ -670,6 +879,25 @@ const server = http.createServer(async (req, res) => {
         workspaces: listAvailableWorkspaces(),
         models: cachedModels,
         activeRuns,
+      });
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/ota/status') {
+      const runtimeVersion = readDefaultRuntimeVersion();
+      const tpl = readOtaTemplate(runtimeVersion, 'ios');
+      sendJson(res, 200, {
+        ok: true,
+        runtimeVersion,
+        latest: tpl
+          ? {
+              id: tpl.id,
+              createdAt: tpl.createdAt,
+              note: tpl.metadata?.note || '',
+              bundleSizeBytes: tpl.metadata?.bundleSizeBytes || 0,
+              assetCount: Array.isArray(tpl.assets) ? tpl.assets.length : 0,
+            }
+          : null,
       });
       return;
     }
