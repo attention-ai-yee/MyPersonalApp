@@ -604,13 +604,15 @@ export default function RemoteControlScreen() {
   ];
 
   const topPadding = Platform.OS === 'web' ? Spacing.six + Spacing.one : insets.top + 6;
+  const iosTabClearance =
+    insets.bottom >= 60 ? insets.bottom + 8 : Math.max(insets.bottom, 16) + 54;
   const composerBottomSpacing =
     Platform.OS === 'web'
       ? 12
       : keyboardVisible
         ? 8
         : Platform.OS === 'ios'
-          ? Math.max(insets.bottom, 16) + BottomTabInset
+          ? iosTabClearance
           : insets.bottom + BottomTabInset + 8;
 
   const statusDotColor =
@@ -1570,7 +1572,7 @@ const styles = StyleSheet.create({
   chatScrollContent: {
     paddingHorizontal: Spacing.three,
     paddingTop: Spacing.three,
-    paddingBottom: Spacing.four,
+    paddingBottom: 12,
     alignItems: 'center',
     flexGrow: 1,
   },
@@ -1757,10 +1759,10 @@ const styles = StyleSheet.create({
     borderRadius: 26,
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 14,
-    paddingTop: 10,
-    paddingBottom: 10,
+    paddingTop: 8,
+    paddingBottom: 8,
     marginTop: 4,
-    gap: 8,
+    gap: 6,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.06,

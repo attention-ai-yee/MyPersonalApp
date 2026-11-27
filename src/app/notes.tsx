@@ -157,7 +157,10 @@ export default function NotesScreen() {
   };
 
   const contentPaddingTop = Platform.OS === 'web' ? Spacing.six + Spacing.three : insets.top + Spacing.three;
-  const contentPaddingBottom = insets.bottom + BottomTabInset + Spacing.four;
+  const contentPaddingBottom =
+    Platform.OS === 'ios' && insets.bottom >= 60
+      ? insets.bottom + Spacing.three
+      : insets.bottom + BottomTabInset + Spacing.four;
 
   return (
     <KeyboardAvoidingView
