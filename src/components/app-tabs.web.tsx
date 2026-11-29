@@ -1,3 +1,4 @@
+import { type Href } from 'expo-router';
 import {
   Tabs,
   TabList,
@@ -16,20 +17,24 @@ import { ThemedView } from './themed-view';
 export default function AppTabs() {
   return (
     <Tabs>
-      <TabSlot style={{ height: '100%' }} />
       <TabList asChild>
         <CustomTabList>
           <TabTrigger name="index" href="/" asChild>
-            <TabButton>遥控助手</TabButton>
+            <TabButton>对话</TabButton>
+          </TabTrigger>
+          <TabTrigger name="workbench" href={'/workbench' as Href} asChild>
+            <TabButton>工作台</TabButton>
           </TabTrigger>
           <TabTrigger name="notes" href="/notes" asChild>
-            <TabButton>离线笔记</TabButton>
+            <TabButton>笔记</TabButton>
           </TabTrigger>
+          <TabTrigger name="memory" href={'/memory' as Href} style={{ display: 'none' }} />
           <TabTrigger name="explore" href="/explore" asChild>
-            <TabButton>备份验收</TabButton>
+            <TabButton>我的</TabButton>
           </TabTrigger>
         </CustomTabList>
       </TabList>
+      <TabSlot style={{ flex: 1, minHeight: 0 }} />
     </Tabs>
   );
 }
@@ -63,7 +68,6 @@ export function CustomTabList(props: TabListProps) {
 
 const styles = StyleSheet.create({
   tabListContainer: {
-    position: 'absolute',
     width: '100%',
     padding: Spacing.three,
     justifyContent: 'center',

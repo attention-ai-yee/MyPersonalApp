@@ -1,5 +1,6 @@
-import { NativeTabs } from 'expo-router/native-tabs';
-import { useColorScheme } from 'react-native';
+import { type Href } from 'expo-router';
+import { TabList, Tabs, TabSlot, TabTrigger } from 'expo-router/ui';
+import { StyleSheet, useColorScheme } from 'react-native';
 
 import { Colors } from '@/constants/theme';
 
@@ -8,45 +9,27 @@ export default function AppTabs() {
   const colors = Colors[scheme === 'dark' ? 'dark' : 'light'];
 
   return (
-    <NativeTabs
-      backgroundColor={colors.backgroundElement}
-      indicatorColor={colors.accentSoft}
-      labelStyle={{ selected: { color: colors.accent } }}>
-      <NativeTabs.Trigger name="index">
-        <NativeTabs.Trigger.Label>对话</NativeTabs.Trigger.Label>
-        <NativeTabs.Trigger.Icon
-          sf="sparkles"
-          src={require('@/assets/images/tabIcons/home.png')}
-          renderingMode="template"
-        />
-      </NativeTabs.Trigger>
-
-      <NativeTabs.Trigger name="workbench">
-        <NativeTabs.Trigger.Label>工作台</NativeTabs.Trigger.Label>
-        <NativeTabs.Trigger.Icon
-          sf="square.grid.2x2"
-          src={require('@/assets/images/tabIcons/explore.png')}
-          renderingMode="template"
-        />
-      </NativeTabs.Trigger>
-
-      <NativeTabs.Trigger name="notes">
-        <NativeTabs.Trigger.Label>离线笔记</NativeTabs.Trigger.Label>
-        <NativeTabs.Trigger.Icon
-          sf="note.text"
-          src={require('@/assets/images/tabIcons/home.png')}
-          renderingMode="template"
-        />
-      </NativeTabs.Trigger>
-
-      <NativeTabs.Trigger name="explore">
-        <NativeTabs.Trigger.Label>备份验收</NativeTabs.Trigger.Label>
-        <NativeTabs.Trigger.Icon
-          sf="checkmark.shield"
-          src={require('@/assets/images/tabIcons/explore.png')}
-          renderingMode="template"
-        />
-      </NativeTabs.Trigger>
-    </NativeTabs>
+    <Tabs style={[styles.tabsRoot, { backgroundColor: colors.background }]}>
+      <TabSlot style={styles.tabSlot} />
+      <TabList style={styles.hiddenTabList}>
+        <TabTrigger name="index" href="/" />
+        <TabTrigger name="workbench" href={'/workbench' as Href} />
+        <TabTrigger name="notes" href="/notes" />
+        <TabTrigger name="memory" href={'/memory' as Href} />
+        <TabTrigger name="explore" href="/explore" />
+      </TabList>
+    </Tabs>
   );
 }
+
+const styles = StyleSheet.create({
+  tabsRoot: {
+    flex: 1,
+  },
+  tabSlot: {
+    flex: 1,
+  },
+  hiddenTabList: {
+    display: 'none',
+  },
+});

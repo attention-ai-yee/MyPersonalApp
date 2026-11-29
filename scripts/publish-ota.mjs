@@ -132,6 +132,7 @@ function main() {
       bundleSizeBytes: bundleDigest.size,
     },
     extra: {
+      iosBuildNumber: Number(expoCfg.ios?.buildNumber || 1),
       expoClient: {
         name: expoCfg.name || 'MyPersonalApp',
         slug: expoCfg.slug || 'my-personal-app',

@@ -69,6 +69,7 @@ class Brain(ABC):
         memory_text: str,
         projects: Dict[str, str],
         active_tasks: List[Dict[str, Any]],
+        recent_tasks: Optional[List[Dict[str, Any]]] = None,
         recent_messages: List[Dict[str, Any]],
         message: str,
         conversation_id: Optional[str],
@@ -83,6 +84,7 @@ class Brain(ABC):
         prompt: str,
         conversation_id: Optional[str],
         allow_rules: Optional[List[str]],
+        auto_approve: bool = False,
         on_step: Callable[[str], Awaitable[None]],
         on_init: Callable[[str], Awaitable[None]],
         on_pid: Callable[[Optional[int]], None],
@@ -126,6 +128,7 @@ class AgyBrain(Brain):
         memory_text: str,
         projects: Dict[str, str],
         active_tasks: List[Dict[str, Any]],
+        recent_tasks: Optional[List[Dict[str, Any]]] = None,
         recent_messages: List[Dict[str, Any]],
         message: str,
         conversation_id: Optional[str],
@@ -139,8 +142,15 @@ class AgyBrain(Brain):
             )
             or "（无进行中任务）"
         )
+        recent_done_list = (
+            "\n".join(
+                f"- id={t['id']} | state={t['state']} | project={t['project']} | title={t['title']} | 结果={str(t.get('result_summary') or '无')[:250]}"
+                for t in (recent_tasks or [])
+            )
+            or "（无最近结束任务）"
+        )
         recent_ctx = (
-            "\n".join(f"{m['role']}: {m['text'][:160]}" for m in recent_messages[-6:])
+            "\n".join(f"{m['role']}: {m['text'][:300]}" for m in recent_messages[-10:])
             or "（无）"
         )
 
@@ -148,13 +158,14 @@ class AgyBrain(Brain):
             "你是用户的个人 Agent 路由大脑，当前运行在无项目代码的 home 目录。\n"
             "【重要约束】严禁调用任何工具（包括 read/list/run_command 等），只能直接分析并返回符合 JSON Schema 的结构化判断。\n\n"
             "决策规则：\n"
-            "1. action='reply'：普通聊天、问答、咨询、确认信息，直接填写 reply 回复用户。\n"
-            "2. action='new_task'：用户要求在某个白名单项目里查看代码、修改文件、修复问题、跑测试或执行项目任务。必须填写 project（精确等于白名单项目名）、task_title（简短中文标题）、task_prompt（给执行 Agent 的清晰完整任务指令）、reply（简短告知用户已开任务）。\n"
-            "3. action='add_to_task'：用户在给某个进行中/待审批的任务补充要求或追问。必须填写 task_id、task_prompt、reply。\n"
+            "1. action='reply'：普通聊天、问答、咨询、确认信息，或用户询问最近任务状态/结果时直接结合【最近已完成/已结束任务】或对话上下文填写 reply 回复用户。\n"
+            "2. action='new_task'：用户要求在某个白名单项目里查看代码、修改文件、修复问题、跑测试，或者要求操作/遥控电脑桌面软件（如打开或操作 ChatGPT、微信、浏览器、截屏、点击输入等，此时 project 选 'Desktop'，并在 task_prompt 中说明可用 `python -m agent.desktop_ctl` 命令）。必须填写 project（精确等于白名单项目名）、task_title（简短中文标题）、task_prompt（给执行 Agent 的清晰完整任务指令）、reply（简短告知用户已开任务）。\n"
+            "3. action='add_to_task'：用户在给某个进行中/待审批/已结束的任务补充要求、追问或继续调整。必须填写 task_id、task_prompt、reply。\n"
             "4. action='ask_user'：用户想做某件项目相关任务，但未指明项目且上下文无法推断时，填写 reply 反问用户。\n\n"
             f"=== 记忆 (memory.md) ===\n{memory_text[:2500]}\n\n"
             f"=== 项目白名单 ===\n{proj_list}\n\n"
             f"=== 进行中/待处理任务 ===\n{tasks_list}\n\n"
+            f"=== 最近已完成/已结束任务 ===\n{recent_done_list}\n\n"
             f"=== 最近对话 ===\n{recent_ctx}\n\n"
             f"=== 用户最新消息 ===\n{message}\n"
         )
@@ -240,6 +251,7 @@ class AgyBrain(Brain):
         prompt: str,
         conversation_id: Optional[str],
         allow_rules: Optional[List[str]],
+        auto_approve: bool = False,
         on_step: Callable[[str], Awaitable[None]],
         on_init: Callable[[str], Awaitable[None]],
         on_pid: Callable[[Optional[int]], None],
@@ -251,15 +263,17 @@ class AgyBrain(Brain):
                 prompt,
                 "--output-format",
                 "stream-json",
-                "--mode",
-                "accept-edits",
                 "--model",
                 self.default_model,
             ]
+            if auto_approve:
+                args.append("--dangerously-skip-permissions")
+            else:
+                args.extend(["--mode", "accept-edits"])
             if conversation_id:
                 args.extend(["--conversation", conversation_id])
 
-            if allow_rules:
+            if allow_rules and not auto_approve:
                 TMP_DIR.mkdir(parents=True, exist_ok=True)
                 temp_settings_path = TMP_DIR / f"settings-{uuid.uuid4().hex[:10]}.json"
                 temp_settings_path.write_text(

@@ -23,6 +23,7 @@ export interface AgentStatus {
   version: string;
   agy_version: string;
   concurrency: number;
+  auto_approve?: boolean;
   running_tasks: number;
   queued_tasks: number;
   waiting_approval_tasks: number;
@@ -37,7 +38,18 @@ export interface AgentChatMessage {
   text: string;
   route_action?: string | null;
   task_id?: string | null;
+  conversation_id?: string | null;
   at: string;
+}
+
+export interface AgentConversation {
+  id: string;
+  title: string;
+  started_at: string;
+  updated_at: string;
+  closed_at?: string | null;
+  message_count: number;
+  preview?: string | null;
 }
 
 export interface AgentTask {
@@ -135,13 +147,29 @@ export async function fetchAgentStatus(cfg: Pick<BridgeConfig, 'url' | 'token'>)
   return requestJson<AgentStatus>(cfg.url, '/api/status', cfg.token, { method: 'GET' });
 }
 
+export async function listAgentConversations(
+  cfg: Pick<BridgeConfig, 'url' | 'token'>
+): Promise<AgentConversation[]> {
+  const res = await requestJson<{ ok: boolean; conversations: AgentConversation[] }>(
+    cfg.url,
+    '/api/conversations',
+    cfg.token,
+    { method: 'GET' }
+  );
+  return res.conversations ?? [];
+}
+
 export async function listAgentChat(
   cfg: Pick<BridgeConfig, 'url' | 'token'>,
-  limit = 60
+  limit = 60,
+  conversationId?: string | null
 ): Promise<AgentChatMessage[]> {
+  const q = conversationId
+    ? `/api/chat?limit=${limit}&conversation_id=${encodeURIComponent(conversationId)}`
+    : `/api/chat?limit=${limit}`;
   const res = await requestJson<{ ok: boolean; messages: AgentChatMessage[] }>(
     cfg.url,
-    `/api/chat?limit=${limit}`,
+    q,
     cfg.token,
     { method: 'GET' }
   );
@@ -150,9 +178,11 @@ export async function listAgentChat(
 
 export async function sendAgentChat(
   cfg: Pick<BridgeConfig, 'url' | 'token'>,
-  text: string
+  text: string,
+  conversationId?: string | null
 ): Promise<{
   ok: boolean;
+  conversation_id?: string;
   user_message: AgentChatMessage;
   agent_message: AgentChatMessage;
   task: AgentTask | null;
@@ -161,9 +191,33 @@ export async function sendAgentChat(
     cfg.url,
     '/api/chat',
     cfg.token,
-    { method: 'POST', body: JSON.stringify({ text }) },
+    { method: 'POST', body: JSON.stringify({ text, conversation_id: conversationId ?? undefined }) },
     CHAT_TIMEOUT_MS
   );
+}
+
+export async function startNewAgentChat(
+  cfg: Pick<BridgeConfig, 'url' | 'token'>
+): Promise<{ ok: boolean; conversation: AgentConversation }> {
+  return requestJson(cfg.url, '/api/chat/new', cfg.token, { method: 'POST' });
+}
+
+export async function deleteAgentConversation(
+  cfg: Pick<BridgeConfig, 'url' | 'token'>,
+  convId: string
+): Promise<{ ok: boolean; deleted: string }> {
+  return requestJson(
+    cfg.url,
+    `/api/conversations/${encodeURIComponent(convId)}`,
+    cfg.token,
+    { method: 'DELETE' }
+  );
+}
+
+export async function clearAgentChat(
+  cfg: Pick<BridgeConfig, 'url' | 'token'>
+): Promise<{ ok: boolean; deleted: number }> {
+  return requestJson(cfg.url, '/api/chat', cfg.token, { method: 'DELETE' });
 }
 
 export async function listAgentTasks(
@@ -286,6 +340,16 @@ export async function panicAgent(cfg: Pick<BridgeConfig, 'url' | 'token'>): Prom
 
 export async function resumeAgent(cfg: Pick<BridgeConfig, 'url' | 'token'>): Promise<AgentStatus> {
   return requestJson<AgentStatus>(cfg.url, '/api/panic/resume', cfg.token, { method: 'POST' });
+}
+
+export async function updateAgentConfig(
+  cfg: Pick<BridgeConfig, 'url' | 'token'>,
+  patch: { auto_approve?: boolean }
+): Promise<AgentStatus> {
+  return requestJson<AgentStatus>(cfg.url, '/api/config', cfg.token, {
+    method: 'POST',
+    body: JSON.stringify(patch),
+  });
 }
 
 export function connectAgentWebSocket(

@@ -1,8 +1,10 @@
-import { useFocusEffect } from 'expo-router';
-import { useCallback, useRef, useState } from 'react';
+import { type Href, useFocusEffect, useRouter } from 'expo-router';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  AppState,
+  FlatList,
   Keyboard,
   KeyboardAvoidingView,
   Modal,
@@ -17,12 +19,11 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { BottomTabInset, Fonts, MaxContentWidth, Spacing } from '@/constants/theme';
+import { BottomTabInset, MaxContentWidth, Spacing } from '@/constants/theme';
 import {
   cancelAgentTask,
   connectAgentWebSocket,
   fetchAgentStatus,
-  getAgentMemory,
   getAgentTaskDetail,
   listAgentApprovals,
   listAgentFeed,
@@ -30,8 +31,8 @@ import {
   panicAgent,
   resolveAgentApproval,
   resumeAgent,
-  saveAgentMemory,
   sendAgentTaskFollowup,
+  updateAgentConfig,
   type AgentApproval,
   type AgentFeedItem,
   type AgentStatus,
@@ -39,7 +40,18 @@ import {
   type AgentTaskStep,
 } from '@/db/agent-client';
 import { loadBridgeConfig, type BridgeConfig } from '@/db/bridge-client';
+import { formatOtaVersionLabel } from '@/db/ota-client';
 import { useTheme } from '@/hooks/use-theme';
+
+const TASK_PAGE_SIZE = 5;
+const FEED_PAGE_SIZE = 10;
+const TASK_FILTERS = [
+  ['all', '全部'],
+  ['active', '进行中'],
+  ['completed', '已完成'],
+  ['error', '异常'],
+] as const;
+type TaskFilter = (typeof TASK_FILTERS)[number][0];
 
 function stateMeta(state: string) {
   switch (state) {
@@ -71,6 +83,7 @@ function formatTime(iso?: string | null): string {
 export default function WorkbenchScreen() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
+  const router = useRouter();
   const cfgRef = useRef<BridgeConfig | null>(null);
 
   const [configured, setConfigured] = useState(true);
@@ -90,9 +103,21 @@ export default function WorkbenchScreen() {
   const [followupInput, setFollowupInput] = useState('');
   const [detailBusy, setDetailBusy] = useState(false);
 
-  const [memoryVisible, setMemoryVisible] = useState(false);
-  const [memoryText, setMemoryText] = useState('');
-  const [memorySaving, setMemorySaving] = useState(false);
+  const [taskFilter, setTaskFilter] = useState<TaskFilter>('all');
+  const [history, setHistory] = useState<'tasks' | 'feed' | null>(null);
+  const [latestStepMap, setLatestStepMap] = useState<Record<string, string>>({});
+  const [configBusy, setConfigBusy] = useState(false);
+
+  const filteredTasks = useMemo(() => {
+    if (taskFilter === 'all') return tasks;
+    if (taskFilter === 'active') {
+      return tasks.filter((t) => ['queued', 'running', 'waiting_approval'].includes(t.state));
+    }
+    if (taskFilter === 'completed') {
+      return tasks.filter((t) => t.state === 'completed');
+    }
+    return tasks.filter((t) => ['failed', 'canceled'].includes(t.state));
+  }, [taskFilter, tasks]);
 
   const loadAll = useCallback(async (cfgOverride?: BridgeConfig) => {
     const cfg = cfgOverride ?? (await loadBridgeConfig());
@@ -151,7 +176,15 @@ export default function WorkbenchScreen() {
         if (cancelled) return;
         await loadAll(cfg);
         if (cfg.url && cfg.token && !cancelled) {
-          disconnectWs = connectAgentWebSocket(cfg, () => {
+          disconnectWs = connectAgentWebSocket(cfg, (event, payload) => {
+            if (event === 'task.step') {
+              const data = (payload ?? {}) as Record<string, unknown>;
+              const step = (data.step ?? data) as AgentTaskStep | undefined;
+              const tid = String(data.task_id ?? step?.task_id ?? '');
+              if (tid && step?.text) {
+                setLatestStepMap((prev) => ({ ...prev, [tid]: step.text }));
+              }
+            }
             void loadAll(cfg);
             if (detailTask?.id) {
               void getAgentTaskDetail(cfg, detailTask.id)
@@ -166,8 +199,15 @@ export default function WorkbenchScreen() {
         }
       })();
 
+      const appSub = AppState.addEventListener('change', (nextState) => {
+        if (nextState === 'active' && !cancelled) {
+          void loadAll();
+        }
+      });
+
       return () => {
         cancelled = true;
+        appSub.remove();
         disconnectWs?.();
       };
     }, [detailTask?.id, loadAll])
@@ -187,31 +227,33 @@ export default function WorkbenchScreen() {
     }
   };
 
-  const handleOpenMemory = async () => {
+  const handleToggleAutoApprove = async () => {
     const cfg = cfgRef.current;
-    if (!cfg?.url || !cfg.token) return;
-    Keyboard.dismiss();
+    if (!cfg || configBusy) return;
+    setConfigBusy(true);
     try {
-      const content = await getAgentMemory(cfg);
-      setMemoryText(content);
-      setMemoryVisible(true);
+      const next = !(status?.auto_approve ?? true);
+      const updated = await updateAgentConfig(cfg, { auto_approve: next });
+      setStatus(updated);
     } catch (err) {
-      Alert.alert('读取记忆失败', err instanceof Error ? err.message : '未知错误');
+      Alert.alert('切换失败', err instanceof Error ? err.message : '未知错误');
+    } finally {
+      setConfigBusy(false);
     }
   };
 
-  const handleSaveMemory = async () => {
+  const handleRetryDetailTask = async () => {
     const cfg = cfgRef.current;
-    if (!cfg) return;
-    Keyboard.dismiss();
-    setMemorySaving(true);
+    if (!cfg || !detailTask) return;
+    setDetailBusy(true);
     try {
-      await saveAgentMemory(cfg, memoryText);
-      setMemoryVisible(false);
+      await sendAgentTaskFollowup(cfg, detailTask.id, '请重新执行一次刚才的任务。');
+      await openTaskDetail(detailTask.id);
+      await loadAll(cfg);
     } catch (err) {
-      Alert.alert('保存记忆失败', err instanceof Error ? err.message : '未知错误');
+      Alert.alert('重跑失败', err instanceof Error ? err.message : '未知错误');
     } finally {
-      setMemorySaving(false);
+      setDetailBusy(false);
     }
   };
 
@@ -267,10 +309,7 @@ export default function WorkbenchScreen() {
   };
 
   const topPad = Platform.OS === 'web' ? Spacing.six + Spacing.three : insets.top + Spacing.three;
-  const bottomPad =
-    Platform.OS === 'ios' && insets.bottom >= 60
-      ? insets.bottom + Spacing.three
-      : insets.bottom + BottomTabInset + Spacing.four;
+  const bottomPad = Spacing.four;
 
   const badgeToneColor = (tone: 'accent' | 'warning' | 'success' | 'danger' | 'muted') => {
     if (tone === 'accent') return { bg: theme.accentSoft, fg: theme.accent };
@@ -279,6 +318,62 @@ export default function WorkbenchScreen() {
     if (tone === 'danger') return { bg: theme.dangerSoft, fg: theme.danger };
     return { bg: theme.background, fg: theme.textSecondary };
   };
+
+  const renderTask = (t: AgentTask) => {
+    const meta = stateMeta(t.state);
+    const c = badgeToneColor(meta.tone);
+    const liveStep = latestStepMap[t.id];
+    return (
+      <Pressable
+        key={t.id}
+        onPress={() => void openTaskDetail(t.id)}
+        style={({ pressed }) => [
+          styles.itemBox,
+          {
+            backgroundColor: theme.background,
+            borderColor: theme.border,
+            opacity: pressed ? 0.75 : 1,
+          },
+        ]}>
+        <View style={styles.rowBetween}>
+          <Text style={[styles.itemTitle, { color: theme.text, flex: 1 }]} numberOfLines={1}>
+            {t.title}
+          </Text>
+          <View style={[styles.pill, { backgroundColor: c.bg }]}>
+            <Text style={[styles.pillText, { color: c.fg }]}>{meta.label}</Text>
+          </View>
+        </View>
+        <Text style={[styles.subText, { color: theme.textSecondary }]} numberOfLines={1}>
+          📁 {t.project} · {formatTime(t.updated_at)}
+        </Text>
+        {(t.state === 'running' || t.state === 'queued') && liveStep ? (
+          <Text style={[styles.subText, { color: theme.accent }]} numberOfLines={1}>
+            正在执行：{liveStep}
+          </Text>
+        ) : t.result_summary ? (
+          <Text style={[styles.subText, { color: theme.textSecondary }]} numberOfLines={2}>
+            {t.result_summary}
+          </Text>
+        ) : null}
+      </Pressable>
+    );
+  };
+
+  const renderFeedItem = (f: AgentFeedItem) => (
+    <View key={f.id} style={[styles.feedRow, { borderBottomColor: theme.border }]}>
+      <View style={styles.rowBetween}>
+        <Text style={[styles.itemTitle, { color: theme.text, flex: 1 }]} numberOfLines={1}>
+          {f.title}
+        </Text>
+        <Text style={[styles.subText, { color: theme.textSecondary }]}>
+          {formatTime(f.at)}
+        </Text>
+      </View>
+      <Text style={[styles.subText, { color: theme.textSecondary }]} numberOfLines={3}>
+        {f.body}
+      </Text>
+    </View>
+  );
 
   return (
     <View style={[styles.flex, { backgroundColor: theme.background }]}>
@@ -300,6 +395,16 @@ export default function WorkbenchScreen() {
           { paddingTop: topPad, paddingBottom: bottomPad },
         ]}>
         <View style={styles.inner}>
+          <Pressable
+            onPress={() => router.push('/' as Href)}
+            hitSlop={10}
+            style={({ pressed }) => [
+              { flexDirection: 'row', alignItems: 'center', gap: 2, alignSelf: 'flex-start', opacity: pressed ? 0.6 : 1 },
+            ]}>
+            <Text style={{ color: theme.accent, fontSize: 28, lineHeight: 28, marginTop: -2 }}>‹</Text>
+            <Text style={{ color: theme.accent, fontSize: 16, fontWeight: '600' }}>对话</Text>
+          </Pressable>
+
           {/* Status Card */}
           <View
             style={[
@@ -322,7 +427,7 @@ export default function WorkbenchScreen() {
                     },
                   ]}
                 />
-                <View>
+                <View style={styles.flex}>
                   <Text style={[styles.pageTitle, { color: theme.text }]}>个人工作台</Text>
                   <Text style={[styles.subText, { color: theme.textSecondary }]}>
                     {!configured
@@ -333,6 +438,9 @@ export default function WorkbenchScreen() {
                           ? '已急停暂停 · 点击恢复继续派发任务'
                           : `在线 · 运行 ${status?.running_tasks ?? 0} · 排队 ${status?.queued_tasks ?? 0} · agy ${status?.agy_version ?? ''}`}
                   </Text>
+                  <Text style={[styles.subText, { color: theme.textSecondary, marginTop: 2 }]} numberOfLines={1}>
+                    {formatOtaVersionLabel()}
+                  </Text>
                 </View>
               </View>
             </View>
@@ -340,13 +448,36 @@ export default function WorkbenchScreen() {
             {configured ? (
               <View style={styles.actionRow}>
                 <Pressable
-                  onPress={() => void handleOpenMemory()}
+                  onPress={() => void handleToggleAutoApprove()}
+                  disabled={configBusy}
+                  style={({ pressed }) => [
+                    styles.actionBtn,
+                    {
+                      flex: 1.65,
+                      backgroundColor:
+                        status?.auto_approve !== false ? theme.successSoft : theme.warningSoft,
+                      opacity: pressed || configBusy ? 0.7 : 1,
+                    },
+                  ]}>
+                  <Text
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.85}
+                    style={[
+                      styles.actionBtnText,
+                      { color: status?.auto_approve !== false ? theme.success : theme.warning },
+                    ]}>
+                    {status?.auto_approve !== false ? '⚡ 自动审批: 开' : '🛡 自动审批: 关'}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => router.navigate({ pathname: '/memory', params: { from: '/workbench' } } as Href)}
                   style={({ pressed }) => [
                     styles.actionBtn,
                     { backgroundColor: theme.accentSoft, opacity: pressed ? 0.75 : 1 },
                   ]}>
-                  <Text style={[styles.actionBtnText, { color: theme.accent }]}>
-                    编辑记忆 (memory.md)
+                  <Text numberOfLines={1} style={[styles.actionBtnText, { color: theme.accent }]}>
+                    编辑记忆
                   </Text>
                 </Pressable>
                 <Pressable
@@ -354,16 +485,18 @@ export default function WorkbenchScreen() {
                   style={({ pressed }) => [
                     styles.actionBtn,
                     {
+                      flex: 0.8,
                       backgroundColor: status?.paused ? theme.successSoft : theme.dangerSoft,
                       opacity: pressed ? 0.75 : 1,
                     },
                   ]}>
                   <Text
+                    numberOfLines={1}
                     style={[
                       styles.actionBtnText,
                       { color: status?.paused ? theme.success : theme.danger },
                     ]}>
-                    {status?.paused ? '恢复运行' : '全局急停'}
+                    {status?.paused ? '恢复' : '急停'}
                   </Text>
                 </Pressable>
               </View>
@@ -447,47 +580,51 @@ export default function WorkbenchScreen() {
             ]}>
             <View style={styles.rowBetween}>
               <Text style={[styles.sectionTitle, { color: theme.text }]}>任务队列</Text>
-              <Text style={[styles.countBadge, { color: theme.accent }]}>{tasks.length}</Text>
+              <Text style={[styles.countBadge, { color: theme.accent }]}>{filteredTasks.length}</Text>
             </View>
-            {tasks.length === 0 ? (
-              <Text style={[styles.subText, { color: theme.textSecondary }]}>
-                暂无任务。在「对话」页直接说想让 Antigravity 干的活即可自动开单。
-              </Text>
-            ) : (
-              tasks.slice(0, 20).map((t) => {
-                const meta = stateMeta(t.state);
-                const c = badgeToneColor(meta.tone);
+            <View style={styles.actionRow}>
+              {TASK_FILTERS.map(([key, label]) => {
+                const active = taskFilter === key;
                 return (
                   <Pressable
-                    key={t.id}
-                    onPress={() => void openTaskDetail(t.id)}
-                    style={({ pressed }) => [
-                      styles.itemBox,
+                    key={key}
+                    onPress={() => setTaskFilter(key)}
+                    style={[
+                      styles.smallBtn,
                       {
-                        backgroundColor: theme.background,
-                        borderColor: theme.border,
-                        opacity: pressed ? 0.75 : 1,
+                        backgroundColor: active ? theme.accent : theme.background,
+                        borderWidth: StyleSheet.hairlineWidth,
+                        borderColor: active ? theme.accent : theme.border,
                       },
                     ]}>
-                    <View style={styles.rowBetween}>
-                      <Text style={[styles.itemTitle, { color: theme.text, flex: 1 }]} numberOfLines={1}>
-                        {t.title}
-                      </Text>
-                      <View style={[styles.pill, { backgroundColor: c.bg }]}>
-                        <Text style={[styles.pillText, { color: c.fg }]}>{meta.label}</Text>
-                      </View>
-                    </View>
-                    <Text style={[styles.subText, { color: theme.textSecondary }]} numberOfLines={1}>
-                      📁 {t.project} · {formatTime(t.updated_at)}
+                    <Text
+                      style={[
+                        styles.smallBtnText,
+                        { color: active ? '#FFFFFF' : theme.textSecondary },
+                      ]}>
+                      {label}
                     </Text>
-                    {t.result_summary ? (
-                      <Text style={[styles.subText, { color: theme.textSecondary }]} numberOfLines={2}>
-                        {t.result_summary}
-                      </Text>
-                    ) : null}
                   </Pressable>
                 );
-              })
+              })}
+            </View>
+            {filteredTasks.length === 0 ? (
+              <Text style={[styles.subText, { color: theme.textSecondary }]}>
+                {tasks.length === 0
+                  ? '暂无任务。在「对话」页直接说想让 Antigravity 干的活即可自动开单。'
+                  : '当前筛选条件下暂无任务。'}
+              </Text>
+            ) : (
+              filteredTasks.slice(0, TASK_PAGE_SIZE).map(renderTask)
+            )}
+            {filteredTasks.length > TASK_PAGE_SIZE && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="查看更多任务"
+                onPress={() => setHistory('tasks')}
+                style={[styles.smallBtn, { backgroundColor: theme.accentSoft }]}>
+                <Text style={[styles.smallBtnText, { color: theme.accent }]}>查看更多</Text>
+              </Pressable>
             )}
           </View>
 
@@ -501,49 +638,75 @@ export default function WorkbenchScreen() {
             {feed.length === 0 ? (
               <Text style={[styles.subText, { color: theme.textSecondary }]}>暂无动态消息。</Text>
             ) : (
-              feed.slice(0, 20).map((f) => (
-                <View key={f.id} style={[styles.feedRow, { borderBottomColor: theme.border }]}>
-                  <View style={styles.rowBetween}>
-                    <Text style={[styles.itemTitle, { color: theme.text, flex: 1 }]} numberOfLines={1}>
-                      {f.title}
-                    </Text>
-                    <Text style={[styles.subText, { color: theme.textSecondary }]}>
-                      {formatTime(f.at)}
-                    </Text>
-                  </View>
-                  <Text style={[styles.subText, { color: theme.textSecondary }]} numberOfLines={3}>
-                    {f.body}
-                  </Text>
-                </View>
-              ))
+              feed.slice(0, FEED_PAGE_SIZE).map(renderFeedItem)
+            )}
+            {feed.length > FEED_PAGE_SIZE && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="查看更多动态"
+                onPress={() => setHistory('feed')}
+                style={[styles.smallBtn, { backgroundColor: theme.accentSoft }]}>
+                <Text style={[styles.smallBtnText, { color: theme.accent }]}>查看更多</Text>
+              </Pressable>
             )}
           </View>
         </View>
       </ScrollView>
 
-      {/* Task Detail Modal */}
+      {/* History and task details share one native modal. */}
       <Modal
-        visible={detailVisible}
+        visible={history !== null || detailVisible}
         animationType="slide"
         transparent
         onRequestClose={() => {
           Keyboard.dismiss();
-          setDetailVisible(false);
+          if (detailVisible) setDetailVisible(false);
+          else setHistory(null);
         }}>
         <KeyboardAvoidingView
           style={styles.modalBackdrop}
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-          <View style={[styles.modalSheet, { backgroundColor: theme.backgroundElement }]}>
+          {history && (
+            <View style={[styles.modalSheet, styles.historySheet, { backgroundColor: theme.backgroundElement }, detailVisible && styles.hidden]}>
+              <View style={styles.rowBetween}>
+                <Text accessibilityRole="header" style={[styles.sectionTitle, { color: theme.text }]}>
+                  {history === 'tasks' ? `任务队列 · ${TASK_FILTERS.find(([key]) => key === taskFilter)?.[1]}` : '动态'}
+                </Text>
+                <Pressable accessibilityRole="button" hitSlop={8} onPress={() => setHistory(null)}>
+                  <Text style={[styles.linkText, { color: theme.accent }]}>收起</Text>
+                </Pressable>
+              </View>
+              {history === 'tasks' ? (
+                <FlatList
+                  data={filteredTasks}
+                  keyExtractor={(item) => item.id}
+                  contentContainerStyle={styles.historyRows}
+                  renderItem={({ item }) => renderTask(item)}
+                  ListEmptyComponent={<Text style={{ color: theme.textSecondary }}>当前筛选条件下暂无任务。</Text>}
+                />
+              ) : (
+                <FlatList
+                  data={feed}
+                  keyExtractor={(item) => item.id}
+                  renderItem={({ item }) => renderFeedItem(item)}
+                  ListEmptyComponent={<Text style={{ color: theme.textSecondary }}>暂无动态消息。</Text>}
+                />
+              )}
+            </View>
+          )}
+          <View style={[styles.modalSheet, { backgroundColor: theme.backgroundElement }, !detailVisible && styles.hidden]}>
             <View style={styles.rowBetween}>
               <Text style={[styles.sectionTitle, { color: theme.text, flex: 1 }]} numberOfLines={1}>
                 {detailTask?.title ?? '任务详情'}
               </Text>
               <Pressable
+                accessibilityRole="button"
+                hitSlop={8}
                 onPress={() => {
                   Keyboard.dismiss();
                   setDetailVisible(false);
                 }}>
-                <Text style={[styles.linkText, { color: theme.accent }]}>关闭</Text>
+                <Text style={[styles.linkText, { color: theme.accent }]}>{history ? '返回列表' : '关闭'}</Text>
               </Pressable>
             </View>
 
@@ -630,61 +793,19 @@ export default function WorkbenchScreen() {
                   style={[styles.smallBtn, { backgroundColor: theme.dangerSoft }]}>
                   <Text style={[styles.smallBtnText, { color: theme.danger }]}>叫停</Text>
                 </Pressable>
+              ) : detailTask && ['failed', 'canceled'].includes(detailTask.state) ? (
+                <Pressable
+                  onPress={() => void handleRetryDetailTask()}
+                  disabled={detailBusy}
+                  style={[styles.smallBtn, { backgroundColor: theme.accentSoft }]}>
+                  <Text style={[styles.smallBtnText, { color: theme.accent }]}>重跑</Text>
+                </Pressable>
               ) : null}
             </View>
           </View>
         </KeyboardAvoidingView>
       </Modal>
 
-      {/* Memory Editor Modal */}
-      <Modal
-        visible={memoryVisible}
-        animationType="slide"
-        transparent
-        onRequestClose={() => {
-          Keyboard.dismiss();
-          setMemoryVisible(false);
-        }}>
-        <KeyboardAvoidingView
-          style={styles.modalBackdrop}
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-          <View style={[styles.modalSheet, { backgroundColor: theme.backgroundElement }]}>
-            <View style={styles.rowBetween}>
-              <Text style={[styles.sectionTitle, { color: theme.text }]}>编辑记忆 (memory.md)</Text>
-              <Pressable
-                onPress={() => {
-                  Keyboard.dismiss();
-                  setMemoryVisible(false);
-                }}>
-                <Text style={[styles.linkText, { color: theme.accent }]}>关闭</Text>
-              </Pressable>
-            </View>
-            <TextInput
-              value={memoryText}
-              onChangeText={setMemoryText}
-              multiline
-              textAlignVertical="top"
-              style={[
-                styles.memoryInput,
-                {
-                  color: theme.text,
-                  backgroundColor: theme.background,
-                  borderColor: theme.border,
-                  fontFamily: Fonts.mono,
-                },
-              ]}
-            />
-            <Pressable
-              onPress={() => void handleSaveMemory()}
-              disabled={memorySaving}
-              style={[styles.saveBtn, { backgroundColor: theme.accent, opacity: memorySaving ? 0.7 : 1 }]}>
-              <Text style={[styles.smallBtnText, { color: '#FFFFFF' }]}>
-                {memorySaving ? '保存中...' : '保存 memory.md'}
-              </Text>
-            </Pressable>
-          </View>
-        </KeyboardAvoidingView>
-      </Modal>
     </View>
   );
 }
@@ -706,8 +827,15 @@ const styles = StyleSheet.create({
   sectionTitle: { fontSize: 16, fontWeight: '700' },
   countBadge: { fontSize: 14, fontWeight: '700' },
   subText: { fontSize: 13, lineHeight: 19 },
-  actionRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 4 },
-  actionBtn: { flex: 1, borderRadius: 10, paddingVertical: 10, paddingHorizontal: 12, alignItems: 'center' },
+  actionRow: { flexDirection: 'row', flexWrap: 'nowrap', gap: 8, marginTop: 4 },
+  actionBtn: {
+    flex: 1,
+    borderRadius: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   actionBtnText: { fontSize: 13, fontWeight: '700' },
   itemBox: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, padding: 12, gap: 6 },
   itemTitle: { fontSize: 14, fontWeight: '700' },
@@ -725,11 +853,12 @@ const styles = StyleSheet.create({
     gap: 12,
     maxHeight: '84%',
   },
+  historySheet: { height: '80%' },
+  historyRows: { gap: 10 },
+  hidden: { display: 'none' },
   modalScroll: { maxHeight: 340 },
   stepRow: { borderLeftWidth: 2, paddingLeft: 10, paddingVertical: 4 },
   followupRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   followupInput: { flex: 1, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 9, fontSize: 14 },
-  memoryInput: { borderWidth: 1, borderRadius: 12, padding: 12, minHeight: 240, maxHeight: 360, fontSize: 13 },
-  saveBtn: { borderRadius: 12, paddingVertical: 13, alignItems: 'center' },
   linkText: { fontSize: 15, fontWeight: '600' },
 });

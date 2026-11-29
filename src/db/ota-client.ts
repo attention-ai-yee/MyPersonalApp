@@ -1,3 +1,4 @@
+import Constants from 'expo-constants';
 import * as Updates from 'expo-updates';
 import { Platform } from 'react-native';
 
@@ -6,10 +7,13 @@ import type { BridgeConfig } from '@/db/bridge-client';
 export interface OtaSnapshot {
   isEnabled: boolean;
   isEmbeddedLaunch: boolean;
+  appVersion: string;
+  buildNumber: string;
   runtimeVersion: string;
   updateId: string | null;
   createdAt: string | null;
   channel: string | null;
+  note: string | null;
 }
 
 export interface OtaCheckOutcome {
@@ -18,14 +22,37 @@ export interface OtaCheckOutcome {
 }
 
 export function getOtaSnapshot(): OtaSnapshot {
+  const manifest = Updates.manifest as { metadata?: { note?: unknown } } | null | undefined;
+  const rawNote = manifest?.metadata?.note;
   return {
     isEnabled: Boolean(Updates.isEnabled),
     isEmbeddedLaunch: Boolean(Updates.isEmbeddedLaunch),
+    appVersion: Constants.expoConfig?.version ?? '1.0.0',
+    buildNumber: String(
+      Constants.nativeBuildVersion ?? Constants.expoConfig?.ios?.buildNumber ?? '1'
+    ),
     runtimeVersion: Updates.runtimeVersion ?? '1.0.0',
     updateId: Updates.updateId ?? null,
     createdAt: Updates.createdAt ? Updates.createdAt.toISOString() : null,
     channel: Updates.channel ?? null,
+    note: typeof rawNote === 'string' && rawNote.trim() ? rawNote.trim() : null,
   };
+}
+
+export function formatOtaVersionLabel(snap: OtaSnapshot = getOtaSnapshot()): string {
+  const base = `v${snap.appVersion} (Build ${snap.buildNumber})`;
+  if (snap.isEmbeddedLaunch) {
+    return `${base} · 内置包`;
+  }
+  const shortId = snap.updateId ? ` (${snap.updateId.slice(0, 6)})` : '';
+  if (snap.createdAt) {
+    const d = new Date(snap.createdAt);
+    if (!Number.isNaN(d.getTime())) {
+      const pad = (n: number) => String(n).padStart(2, '0');
+      return `${base} · OTA ${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}${shortId}`;
+    }
+  }
+  return `${base} · OTA ${(snap.updateId ?? '-').slice(0, 8)}`;
 }
 
 export function buildOtaManifestUrl(bridgeUrl: string): string {
@@ -40,13 +67,21 @@ export function syncOtaEndpointFromBridge(cfg: Pick<BridgeConfig, 'url' | 'token
   if (!manifestUrl || !token) return;
 
   try {
+    const buildNumber = String(
+      Constants.nativeBuildVersion ?? Constants.expoConfig?.ios?.buildNumber ?? '1'
+    );
+    const requestHeaders: Record<string, string> = {
+      Authorization: `Bearer ${token}`,
+      'ngrok-skip-browser-warning': 'true',
+      'expo-channel-name': 'production',
+      'x-app-build-number': buildNumber,
+    };
+    if (Updates.createdAt) {
+      requestHeaders['x-current-update-created-at'] = Updates.createdAt.toISOString();
+    }
     Updates.setUpdateURLAndRequestHeadersOverride({
       updateUrl: manifestUrl,
-      requestHeaders: {
-        Authorization: `Bearer ${token}`,
-        'ngrok-skip-browser-warning': 'true',
-        'expo-channel-name': 'production',
-      },
+      requestHeaders,
     });
   } catch {
     // Ignore override errors if native configuration disallows it
@@ -76,6 +111,20 @@ export async function checkAndApplyOtaUpdate(
     const check = await Updates.checkForUpdateAsync();
     if (!check.isAvailable) {
       return { status: 'up-to-date', message: '当前已是最新热更新版本。' };
+    }
+    if (
+      Updates.createdAt &&
+      check.manifest &&
+      'createdAt' in check.manifest &&
+      check.manifest.createdAt
+    ) {
+      const remoteMs = new Date(String(check.manifest.createdAt)).getTime();
+      if (!Number.isNaN(remoteMs) && remoteMs <= Updates.createdAt.getTime()) {
+        return {
+          status: 'up-to-date',
+          message: '服务端热更新包不新于当前版本，已阻止降级。',
+        };
+      }
     }
 
     onProgress?.('发现新版本，正在下载 JS 包…');

@@ -111,6 +111,8 @@ const webStore: WebStore = {
   checks: [],
 };
 
+const webMetaStore = new Map<string, string>();
+
 let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
 let initializedPromise: Promise<void> | null = null;
 
@@ -387,6 +389,38 @@ export async function createNote(input: {
   };
 }
 
+export async function updateNote(input: {
+  id: number;
+  title: string;
+  content: string;
+  tag: NoteTag;
+}): Promise<void> {
+  await initDatabase();
+  const title = input.title.trim();
+  const content = input.content.trim();
+  const tag = normalizeTag(input.tag);
+  const now = new Date().toISOString();
+  if (!title && !content) {
+    throw new Error('标题和内容不能同时为空');
+  }
+  const resolvedTitle = title || content.slice(0, 24);
+
+  if (Platform.OS === 'web') {
+    webStore.notes = webStore.notes.map((item) =>
+      item.id === input.id
+        ? { ...item, title: resolvedTitle, content, tag, updatedAt: now }
+        : item
+    );
+    return;
+  }
+
+  const db = await getNativeDb();
+  await db.runAsync(
+    'UPDATE notes SET title = ?, content = ?, tag = ?, updated_at = ? WHERE id = ?',
+    [resolvedTitle, content, tag, now, input.id]
+  );
+}
+
 export async function togglePinNote(id: number): Promise<void> {
   await initDatabase();
   const now = new Date().toISOString();
@@ -581,4 +615,37 @@ export async function importBackupPayload(
   });
 
   return { importedNotes: validNotes.length, importedChecks: validChecks.length };
+}
+
+export async function getAppMetaValue(key: string): Promise<string | null> {
+  await initDatabase();
+  if (Platform.OS === 'web') {
+    return webMetaStore.get(key) ?? null;
+  }
+  const db = await getNativeDb();
+  const row = await db.getFirstAsync<{ value: string }>(
+    'SELECT value FROM app_meta WHERE key = ?',
+    [key]
+  );
+  return row?.value ?? null;
+}
+
+export async function setAppMetaValue(key: string, value: string): Promise<void> {
+  await initDatabase();
+  if (Platform.OS === 'web') {
+    webMetaStore.set(key, value);
+    return;
+  }
+  const db = await getNativeDb();
+  await db.runAsync('INSERT OR REPLACE INTO app_meta (key, value) VALUES (?, ?)', [key, value]);
+}
+
+export async function deleteAppMetaValue(key: string): Promise<void> {
+  await initDatabase();
+  if (Platform.OS === 'web') {
+    webMetaStore.delete(key);
+    return;
+  }
+  const db = await getNativeDb();
+  await db.runAsync('DELETE FROM app_meta WHERE key = ?', [key]);
 }

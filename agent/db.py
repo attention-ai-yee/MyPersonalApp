@@ -19,7 +19,7 @@ class AgentDB:
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._init_schema()
@@ -122,6 +122,44 @@ class AgentDB:
                 """
             )
             self._conn.commit()
+            self._migrate_conversations_schema()
+
+    def _migrate_conversations_schema(self) -> None:
+        with self._lock:
+            for stmt in (
+                "ALTER TABLE conversations ADD COLUMN title TEXT NOT NULL DEFAULT '新对话'",
+                "ALTER TABLE conversations ADD COLUMN updated_at TEXT",
+                "ALTER TABLE chat_messages ADD COLUMN conversation_id TEXT",
+                "ALTER TABLE tasks ADD COLUMN chat_conversation_id TEXT",
+            ):
+                try:
+                    self._conn.execute(stmt)
+                except sqlite3.OperationalError:
+                    pass
+            self._conn.execute(
+                "UPDATE conversations SET updated_at = started_at WHERE updated_at IS NULL"
+            )
+            orphan = self._conn.execute(
+                "SELECT COUNT(*) FROM chat_messages WHERE conversation_id IS NULL"
+            ).fetchone()[0]
+            if orphan > 0:
+                row = self._conn.execute(
+                    "SELECT id FROM conversations WHERE kind = 'main' ORDER BY started_at DESC LIMIT 1"
+                ).fetchone()
+                if row:
+                    cid = row["id"]
+                else:
+                    cid = f"main_{uuid.uuid4().hex[:10]}"
+                    now = utc_now()
+                    self._conn.execute(
+                        "INSERT INTO conversations (id, kind, agy_conversation_id, started_at, closed_at, title, updated_at) VALUES (?, 'main', NULL, ?, NULL, '历史对话', ?)",
+                        (cid, now, now),
+                    )
+                self._conn.execute(
+                    "UPDATE chat_messages SET conversation_id = ? WHERE conversation_id IS NULL",
+                    (cid,),
+                )
+            self._conn.commit()
 
     def _rows_to_dicts(self, rows: List[sqlite3.Row]) -> List[Dict[str, Any]]:
         return [dict(r) for r in rows]
@@ -130,9 +168,68 @@ class AgentDB:
     def get_active_main_conversation(self) -> Optional[Dict[str, Any]]:
         with self._lock:
             row = self._conn.execute(
-                "SELECT * FROM conversations WHERE kind = 'main' AND closed_at IS NULL ORDER BY started_at DESC LIMIT 1"
+                "SELECT * FROM conversations WHERE kind = 'main' AND closed_at IS NULL ORDER BY COALESCE(updated_at, started_at) DESC LIMIT 1"
             ).fetchone()
             return dict(row) if row else None
+
+    def get_conversation(self, conv_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM conversations WHERE id = ?", (conv_id,)
+            ).fetchone()
+            return dict(row) if row else None
+
+    def list_main_conversations(self, limit: int = 40) -> List[Dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT
+                    c.id,
+                    COALESCE(c.title, '新对话') AS title,
+                    c.started_at,
+                    COALESCE(c.updated_at, c.started_at) AS updated_at,
+                    c.closed_at,
+                    (SELECT COUNT(*) FROM chat_messages m WHERE m.conversation_id = c.id) AS message_count,
+                    (SELECT m.text FROM chat_messages m WHERE m.conversation_id = c.id ORDER BY m.at DESC LIMIT 1) AS preview
+                FROM conversations c
+                WHERE c.kind = 'main'
+                ORDER BY COALESCE(c.updated_at, c.started_at) DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+            return self._rows_to_dicts(rows)
+
+    def create_main_conversation(self, title: str = "新对话") -> Dict[str, Any]:
+        now = utc_now()
+        cid = f"main_{uuid.uuid4().hex[:10]}"
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO conversations (id, kind, agy_conversation_id, started_at, closed_at, title, updated_at) VALUES (?, 'main', NULL, ?, NULL, ?, ?)",
+                (cid, now, title, now),
+            )
+            self._conn.commit()
+            row = self._conn.execute("SELECT * FROM conversations WHERE id = ?", (cid,)).fetchone()
+            return dict(row)
+
+    def update_conversation_title(self, conv_id: str, title: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE conversations SET title = ?, updated_at = ? WHERE id = ?",
+                (title[:40], utc_now(), conv_id),
+            )
+            self._conn.commit()
+
+    def delete_main_conversation(self, conv_id: str) -> bool:
+        with self._lock:
+            self._conn.execute(
+                "DELETE FROM chat_messages WHERE conversation_id = ?", (conv_id,)
+            )
+            cur = self._conn.execute(
+                "DELETE FROM conversations WHERE id = ? AND kind = 'main'", (conv_id,)
+            )
+            self._conn.commit()
+            return (cur.rowcount or 0) > 0
 
     def upsert_main_conversation(self, conv_id: str, agy_conversation_id: Optional[str]) -> Dict[str, Any]:
         now = utc_now()
@@ -143,15 +240,15 @@ class AgentDB:
             if existing:
                 if agy_conversation_id:
                     self._conn.execute(
-                        "UPDATE conversations SET agy_conversation_id = ? WHERE id = ?",
-                        (agy_conversation_id, conv_id),
+                        "UPDATE conversations SET agy_conversation_id = ?, updated_at = ? WHERE id = ?",
+                        (agy_conversation_id, now, conv_id),
                     )
                     self._conn.commit()
                 row = self._conn.execute("SELECT * FROM conversations WHERE id = ?", (conv_id,)).fetchone()
                 return dict(row)
             self._conn.execute(
-                "INSERT INTO conversations (id, kind, agy_conversation_id, started_at, closed_at) VALUES (?, 'main', ?, ?, NULL)",
-                (conv_id, agy_conversation_id, now),
+                "INSERT INTO conversations (id, kind, agy_conversation_id, started_at, closed_at, title, updated_at) VALUES (?, 'main', ?, ?, NULL, '新对话', ?)",
+                (conv_id, agy_conversation_id, now, now),
             )
             self._conn.commit()
             row = self._conn.execute("SELECT * FROM conversations WHERE id = ?", (conv_id,)).fetchone()
@@ -182,26 +279,49 @@ class AgentDB:
         text: str,
         route_action: Optional[str] = None,
         task_id: Optional[str] = None,
+        conversation_id: Optional[str] = None,
     ) -> Dict[str, Any]:
+        now = utc_now()
         msg = {
             "id": f"msg_{uuid.uuid4().hex[:12]}",
             "role": role,
             "text": text,
             "route_action": route_action,
             "task_id": task_id,
-            "at": utc_now(),
+            "conversation_id": conversation_id,
+            "at": now,
         }
         with self._lock:
             self._conn.execute(
-                "INSERT INTO chat_messages (id, role, text, route_action, task_id, at) VALUES (?, ?, ?, ?, ?, ?)",
-                (msg["id"], msg["role"], msg["text"], msg["route_action"], msg["task_id"], msg["at"]),
+                "INSERT INTO chat_messages (id, role, text, route_action, task_id, conversation_id, at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (msg["id"], msg["role"], msg["text"], msg["route_action"], msg["task_id"], msg["conversation_id"], msg["at"]),
             )
+            if conversation_id:
+                self._conn.execute(
+                    "UPDATE conversations SET updated_at = ? WHERE id = ?",
+                    (now, conversation_id),
+                )
             self._conn.commit()
         return msg
 
-    def list_chat_messages(self, limit: int = 60, cursor: Optional[str] = None) -> List[Dict[str, Any]]:
+    def list_chat_messages(
+        self,
+        limit: int = 60,
+        cursor: Optional[str] = None,
+        conversation_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
         with self._lock:
-            if cursor:
+            if conversation_id and cursor:
+                rows = self._conn.execute(
+                    "SELECT * FROM chat_messages WHERE conversation_id = ? AND at < ? ORDER BY at DESC LIMIT ?",
+                    (conversation_id, cursor, limit),
+                ).fetchall()
+            elif conversation_id:
+                rows = self._conn.execute(
+                    "SELECT * FROM chat_messages WHERE conversation_id = ? ORDER BY at DESC LIMIT ?",
+                    (conversation_id, limit),
+                ).fetchall()
+            elif cursor:
                 rows = self._conn.execute(
                     "SELECT * FROM chat_messages WHERE at < ? ORDER BY at DESC LIMIT ?",
                     (cursor, limit),
@@ -215,8 +335,27 @@ class AgentDB:
         items.reverse()
         return items
 
+    def clear_chat_messages(self) -> int:
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM chat_messages")
+            self._conn.commit()
+            return int(cur.rowcount or 0)
+
+    def delete_chat_message(self, msg_id: str) -> bool:
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM chat_messages WHERE id = ?", (msg_id,))
+            self._conn.commit()
+            return (cur.rowcount or 0) > 0
+
     # --- Tasks & Steps ---
-    def create_task(self, title: str, project: str, prompt: str, state: str = "queued") -> Dict[str, Any]:
+    def create_task(
+        self,
+        title: str,
+        project: str,
+        prompt: str,
+        state: str = "queued",
+        chat_conversation_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
         now = utc_now()
         task = {
             "id": f"task_{uuid.uuid4().hex[:10]}",
@@ -225,6 +364,7 @@ class AgentDB:
             "prompt": prompt,
             "state": state,
             "conversation_id": None,
+            "chat_conversation_id": chat_conversation_id,
             "result_summary": None,
             "created_at": now,
             "updated_at": now,
@@ -232,8 +372,8 @@ class AgentDB:
         with self._lock:
             self._conn.execute(
                 """
-                INSERT INTO tasks (id, title, project, prompt, state, conversation_id, result_summary, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO tasks (id, title, project, prompt, state, conversation_id, chat_conversation_id, result_summary, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     task["id"],
@@ -242,6 +382,7 @@ class AgentDB:
                     task["prompt"],
                     task["state"],
                     task["conversation_id"],
+                    task["chat_conversation_id"],
                     task["result_summary"],
                     task["created_at"],
                     task["updated_at"],

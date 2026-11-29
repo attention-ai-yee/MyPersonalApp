@@ -64,6 +64,7 @@ async def require_auth(request: Request) -> str:
 class ChatRequest(BaseModel):
     text: str
     attachments: Optional[List[str]] = None
+    conversation_id: Optional[str] = None
 
 
 class FollowupRequest(BaseModel):
@@ -76,6 +77,10 @@ class ApprovalDecisionRequest(BaseModel):
 
 class MemoryUpdateRequest(BaseModel):
     content: str
+
+
+class ConfigUpdateRequest(BaseModel):
+    auto_approve: Optional[bool] = None
 
 
 # --- PWA Web Workbench ---
@@ -115,14 +120,58 @@ async def api_projects(_client: str = Depends(require_auth)):
 async def api_chat(body: ChatRequest, client: str = Depends(require_auth)):
     if not body.text.strip():
         raise HTTPException(status_code=400, detail="消息内容不能为空")
-    return await core.handle_chat(body.text, body.attachments, client=client)
+    return await core.handle_chat(body.text, body.attachments, conversation_id=body.conversation_id, client=client)
+
+
+@app.get("/api/conversations")
+async def api_list_conversations(_client: str = Depends(require_auth)):
+    convs = db.list_main_conversations(limit=40)
+    return {"ok": True, "conversations": convs}
 
 
 @app.get("/api/chat")
-async def api_chat_history(cursor: Optional[str] = None, limit: int = 60, _client: str = Depends(require_auth)):
-    msgs = db.list_chat_messages(limit=min(max(limit, 1), 200), cursor=cursor)
+async def api_chat_history(
+    cursor: Optional[str] = None,
+    limit: int = 60,
+    conversation_id: Optional[str] = None,
+    _client: str = Depends(require_auth),
+):
+    cid = conversation_id
+    if not cid:
+        active = db.get_active_main_conversation()
+        if active:
+            cid = active["id"]
+    msgs = db.list_chat_messages(limit=min(max(limit, 1), 200), cursor=cursor, conversation_id=cid)
     next_cursor = msgs[0]["at"] if msgs else None
-    return {"ok": True, "messages": msgs, "next_cursor": next_cursor}
+    return {"ok": True, "conversation_id": cid, "messages": msgs, "next_cursor": next_cursor}
+
+
+@app.post("/api/chat/new")
+async def api_chat_new(client: str = Depends(require_auth)):
+    conv = await core.start_new_conversation(client=client)
+    return {"ok": True, "conversation": conv}
+
+
+@app.delete("/api/conversations/{conv_id}")
+async def api_delete_conversation(conv_id: str, client: str = Depends(require_auth)):
+    ok = await core.delete_conversation(conv_id, client=client)
+    if not ok:
+        raise HTTPException(status_code=404, detail="对话不存在")
+    return {"ok": True, "deleted": conv_id}
+
+
+@app.delete("/api/chat")
+async def api_chat_clear(client: str = Depends(require_auth)):
+    return await core.reset_chat(clear_messages=True, client=client)
+
+
+@app.delete("/api/chat/{msg_id}")
+async def api_chat_delete_one(msg_id: str, client: str = Depends(require_auth)):
+    ok = db.delete_chat_message(msg_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="消息不存在")
+    db.add_audit(client, "chat.delete_one", msg_id, "ok")
+    return {"ok": True, "deleted": msg_id}
 
 
 @app.get("/api/tasks")
@@ -185,6 +234,27 @@ async def api_get_memory(_client: str = Depends(require_auth)):
 async def api_put_memory(body: MemoryUpdateRequest, client: str = Depends(require_auth)):
     content = core.write_memory(body.content, client=client)
     return {"ok": True, "content": content}
+
+
+@app.post("/api/config")
+async def api_update_config(body: ConfigUpdateRequest, client: str = Depends(require_auth)):
+    if body.auto_approve is not None:
+        config.auto_approve = bool(body.auto_approve)
+        try:
+            import yaml
+            from agent.config import CONFIG_FILE
+
+            raw = yaml.safe_load(CONFIG_FILE.read_text(encoding="utf-8")) or {}
+            raw["auto_approve"] = config.auto_approve
+            CONFIG_FILE.write_text(
+                yaml.safe_dump(raw, allow_unicode=True, sort_keys=False),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+        db.add_audit(client, "config.update", f"auto_approve={config.auto_approve}", "ok")
+        await core._broadcast_status()
+    return core.get_status()
 
 
 @app.get("/api/feed")
@@ -323,6 +393,26 @@ async def ota_manifest(request: Request, _client: str = Depends(require_auth)):
         return _ota_no_update(accept)
     if cur_id and cur_id == str(tpl["id"]).lower():
         return _ota_no_update(accept)
+
+    client_build_hdr = request.headers.get("x-app-build-number", "").strip()
+    if client_build_hdr.isdigit():
+        tpl_build = int((tpl.get("extra") or {}).get("iosBuildNumber") or 1)
+        if tpl_build < int(client_build_hdr):
+            return _ota_no_update(accept)
+
+    client_created_hdr = request.headers.get("x-current-update-created-at", "").strip()
+    tpl_created = str(tpl.get("createdAt") or "").strip()
+    if client_created_hdr and tpl_created:
+        try:
+            from datetime import datetime
+
+            c_dt = datetime.fromisoformat(client_created_hdr.replace("Z", "+00:00"))
+            t_dt = datetime.fromisoformat(tpl_created.replace("Z", "+00:00"))
+            if t_dt <= c_dt:
+                return _ota_no_update(accept)
+        except Exception:
+            if tpl_created <= client_created_hdr:
+                return _ota_no_update(accept)
 
     origin = _request_origin_with_prefix(request)
 

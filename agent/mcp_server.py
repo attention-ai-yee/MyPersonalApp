@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import mimetypes
 import shutil
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List
 
+from agent import desktop_ctl
 from agent.config import FILES_DIR
 from agent.core import AgentCore
 
@@ -50,6 +52,58 @@ MCP_TOOLS = [
             },
             "required": ["path"],
         },
+    },
+    {
+        "name": "desktop_windows",
+        "description": "列出当前 Windows 桌面上所有可见窗口标题与位置。",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "desktop_launch",
+        "description": "启动或切到指定电脑软件（支持 chatgpt / chrome / edge / notepad / 路径或网址）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "target": {"type": "string", "description": "应用名、可执行文件或 URL"},
+            },
+            "required": ["target"],
+        },
+    },
+    {
+        "name": "desktop_focus",
+        "description": "将标题包含指定关键字的 Windows 窗口还原并前置到前台。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "desktop_read_ui",
+        "description": "通过 Windows UIAutomation 读取目标窗口的文本内容、输入框和按钮坐标。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "desktop_paste_send",
+        "description": "前置目标窗口并通过剪贴板粘贴中文/英文文本，可选按回车发送。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "text": {"type": "string"},
+                "press_enter": {"type": "boolean"},
+            },
+            "required": ["query", "text"],
+        },
+    },
+    {
+        "name": "desktop_screenshot",
+        "description": "截取当前 Windows 桌面屏幕并保存 PNG 返回路径。",
+        "inputSchema": {"type": "object", "properties": {}},
     },
 ]
 
@@ -153,6 +207,36 @@ async def handle_mcp_rpc(core: AgentCore, body: Dict[str, Any]) -> Dict[str, Any
             await core.hub.broadcast("feed.item", feed_item)
             core.db.add_audit("mcp", "send_file_to_phone", src.name, f_rec["id"])
             return _tool_text(req_id, f"文件已发送到手机：{f_rec['id']}")
+
+        if name == "desktop_windows":
+            res = await asyncio.to_thread(desktop_ctl.list_windows)
+            return _tool_text(req_id, json.dumps(res, ensure_ascii=False))
+
+        if name == "desktop_launch":
+            target = str(args.get("target") or "").strip()
+            res = await asyncio.to_thread(desktop_ctl.launch_app, target)
+            return _tool_text(req_id, json.dumps(res, ensure_ascii=False))
+
+        if name == "desktop_focus":
+            query = str(args.get("query") or "").strip()
+            res = await asyncio.to_thread(desktop_ctl.focus_window, query)
+            return _tool_text(req_id, json.dumps(res, ensure_ascii=False))
+
+        if name == "desktop_read_ui":
+            query = str(args.get("query") or "").strip()
+            res = await asyncio.to_thread(desktop_ctl.read_window_ui, query)
+            return _tool_text(req_id, json.dumps(res, ensure_ascii=False))
+
+        if name == "desktop_paste_send":
+            query = str(args.get("query") or "").strip()
+            text = str(args.get("text") or "")
+            press_enter = bool(args.get("press_enter", True))
+            res = await asyncio.to_thread(desktop_ctl.paste_and_send, query, text, press_enter)
+            return _tool_text(req_id, json.dumps(res, ensure_ascii=False))
+
+        if name == "desktop_screenshot":
+            res = await asyncio.to_thread(desktop_ctl.capture_screenshot)
+            return _tool_text(req_id, json.dumps(res, ensure_ascii=False))
 
         return _rpc_error(req_id, -32601, f"Unknown tool: {name}")
 

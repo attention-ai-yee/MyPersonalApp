@@ -10,7 +10,7 @@
     "runtimeVersion": "1.0.0",
     "updates": {
       "enabled": true,
-      "url": "http://8.153.102.156/agent/ota/manifest",
+      "url": "https://8-153-102-156.sslip.io/agent/ota/manifest",
       "checkAutomatically": "ON_LOAD",
       "fallbackToCacheTimeout": 0,
       "disableAntiBrickingMeasures": true
@@ -18,12 +18,11 @@
     "ios": {
       "icon": "./assets/expo.icon",
       "bundleIdentifier": "com.attentionaiyee.mypersonalapp",
-      "buildNumber": "2",
+      "buildNumber": "3",
       "supportsTablet": false,
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
         "NSAppTransportSecurity": {
-          "NSAllowsLocalNetworking": true,
           "NSAllowsArbitraryLoads": true
         }
       }
@@ -52,7 +51,14 @@
         }
       ],
       "expo-sqlite",
-      "expo-secure-store"
+      "expo-secure-store",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "允许访问相册以在备忘录中插入图片",
+          "cameraPermission": "允许使用相机拍摄图片插入备忘录"
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true,

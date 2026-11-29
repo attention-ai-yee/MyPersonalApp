@@ -1,5 +1,6 @@
 projects:
   MyPersonalApp: G:\workbench\MyPersonalApp
+  Desktop: G:\workbench\MyPersonalApp
   ai-workbench: G:\workbench\ai-workbench
   deepseek-harness: G:\workbench\deepseek-harness
   neon-blocks: G:\workbench\neon-blocks
@@ -19,6 +20,7 @@ projects:
 concurrency: 2
 default_model: gemini-3.8-flash-medium
 max_main_turns: 30
+auto_approve: true
 agy_bin: C:\Users\Administrator\AppData\Local\agy\bin\agy.exe
 server:
   host: 127.0.0.1

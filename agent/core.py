@@ -100,6 +100,7 @@ class AgentCore:
             "version": "0.4.0",
             "agy_version": self.agy_version,
             "concurrency": self.config.concurrency,
+            "auto_approve": self.config.auto_approve,
             "running_tasks": running_count,
             "queued_tasks": queued_count,
             "waiting_approval_tasks": waiting_count,
@@ -111,10 +112,36 @@ class AgentCore:
     async def _broadcast_status(self) -> None:
         await self.hub.broadcast("status.changed", self.get_status())
 
+    async def reset_chat(self, clear_messages: bool = True, client: str = "phone") -> Dict[str, Any]:
+        main_conv = self.db.get_active_main_conversation()
+        if main_conv:
+            self.db.close_main_conversation(main_conv["id"])
+        self._main_turn_count = 0
+        deleted = self.db.clear_chat_messages() if clear_messages else 0
+        self.db.add_audit(client, "chat.reset", f"clear={clear_messages},deleted={deleted}", "ok")
+        if clear_messages:
+            await self.hub.broadcast("chat.cleared", {"deleted": deleted})
+        return {"ok": True, "deleted": deleted}
+
+    async def start_new_conversation(self, client: str = "phone") -> Dict[str, Any]:
+        self._main_turn_count = 0
+        conv = self.db.create_main_conversation("新对话")
+        self.db.add_audit(client, "conversation.new", conv["id"], "ok")
+        await self.hub.broadcast("conversation.created", conv)
+        return conv
+
+    async def delete_conversation(self, conv_id: str, client: str = "phone") -> bool:
+        ok = self.db.delete_main_conversation(conv_id)
+        if ok:
+            self.db.add_audit(client, "conversation.delete", conv_id, "ok")
+            await self.hub.broadcast("conversation.deleted", {"id": conv_id})
+        return ok
+
     async def handle_chat(
         self,
         text: str,
         attachments: Optional[List[str]] = None,
+        conversation_id: Optional[str] = None,
         client: str = "phone",
     ) -> Dict[str, Any]:
         clean = text.strip()
@@ -122,7 +149,18 @@ class AgentCore:
             att_note = "\n".join(f"[附件: {a}]" for a in attachments)
             clean = f"{clean}\n{att_note}".strip()
 
-        user_msg = self.db.add_chat_message("user", clean)
+        main_conv = self.db.get_conversation(conversation_id) if conversation_id else None
+        if not main_conv:
+            main_conv = self.db.get_active_main_conversation()
+        if not main_conv:
+            main_conv = self.db.create_main_conversation("新对话")
+
+        conv_id = main_conv["id"]
+        if (main_conv.get("title") or "新对话") in {"新对话", "历史对话"}:
+            short_title = clean.replace("\n", " ").strip()[:24] or "新对话"
+            self.db.update_conversation_title(conv_id, short_title)
+
+        user_msg = self.db.add_chat_message("user", clean, conversation_id=conv_id)
         await self.hub.broadcast("chat.message", user_msg)
 
         if self.paused:
@@ -130,31 +168,33 @@ class AgentCore:
                 "agent",
                 "当前处于「急停暂停」状态，暂不派发新任务。请先在工作台点击恢复后再试。",
                 route_action="reply",
+                conversation_id=conv_id,
             )
             await self.hub.broadcast("chat.message", agent_msg)
-            return {"ok": True, "user_message": user_msg, "agent_message": agent_msg, "task": None}
+            return {"ok": True, "conversation_id": conv_id, "user_message": user_msg, "agent_message": agent_msg, "task": None}
 
-        main_conv = self.db.get_active_main_conversation()
-        if main_conv and self._main_turn_count >= self.config.max_main_turns:
-            self.db.close_main_conversation(main_conv["id"])
-            main_conv = None
+        if self._main_turn_count >= self.config.max_main_turns:
             self._main_turn_count = 0
 
-        if not main_conv:
-            main_conv = self.db.upsert_main_conversation(f"main_{uuid.uuid4().hex[:10]}", None)
-
+        all_tasks = self.db.list_tasks(limit=20)
         active_tasks = [
             t
-            for t in self.db.list_tasks(limit=20)
+            for t in all_tasks
             if t["state"] in {"queued", "running", "waiting_approval"}
         ]
-        recent_msgs = self.db.list_chat_messages(limit=10)
+        recent_tasks = [
+            t
+            for t in all_tasks
+            if t["state"] in {"completed", "failed", "canceled"}
+        ][:5]
+        recent_msgs = self.db.list_chat_messages(limit=15, conversation_id=conv_id)
 
         try:
             decision = await self.brain.route(
                 memory_text=self.read_memory(),
                 projects=self.config.projects,
                 active_tasks=active_tasks,
+                recent_tasks=recent_tasks,
                 recent_messages=recent_msgs,
                 message=clean,
                 conversation_id=main_conv.get("agy_conversation_id"),
@@ -167,10 +207,11 @@ class AgentCore:
                 "agent",
                 f"大脑路由异常：{exc}",
                 route_action="reply",
+                conversation_id=conv_id,
             )
             await self.hub.broadcast("chat.message", agent_msg)
             self.db.add_audit(client, "chat", clean[:120], f"error:{exc}")
-            return {"ok": True, "user_message": user_msg, "agent_message": agent_msg, "task": None}
+            return {"ok": True, "conversation_id": conv_id, "user_message": user_msg, "agent_message": agent_msg, "task": None}
 
         created_task: Optional[Dict[str, Any]] = None
         reply_text = decision.reply.strip()
@@ -189,7 +230,13 @@ class AgentCore:
                 proj_name, _ = resolved
                 task_title = decision.task_title.strip() or clean[:36]
                 task_prompt = decision.task_prompt.strip() or clean
-                created_task = self.db.create_task(task_title, proj_name, task_prompt, state="queued")
+                created_task = self.db.create_task(
+                    task_title,
+                    proj_name,
+                    task_prompt,
+                    state="queued",
+                    chat_conversation_id=conv_id,
+                )
                 await self.queue.put({"task_id": created_task["id"], "prompt": task_prompt, "allow_rules": None})
                 reply_text = reply_text or f"已在项目「{proj_name}」开出任务：{task_title}"
                 await self.hub.broadcast("task.created", created_task)
@@ -199,6 +246,8 @@ class AgentCore:
             target = self.db.get_task(decision.task_id) if decision.task_id else None
             if not target and active_tasks:
                 target = active_tasks[0]
+            if not target and recent_tasks:
+                target = recent_tasks[0]
             if target:
                 followup = decision.task_prompt.strip() or clean
                 self.db.add_task_step(target["id"], f"收到补充要求：{followup[:120]}")
@@ -213,7 +262,7 @@ class AgentCore:
                 await self._broadcast_status()
             else:
                 route_action = "ask_user"
-                reply_text = reply_text or "没有找到要补充的进行中任务，请说明要在哪个项目新建任务。"
+                reply_text = reply_text or "没有找到要补充的任务，请说明要在哪个项目新建任务。"
 
         if not reply_text:
             reply_text = "收到。"
@@ -223,11 +272,13 @@ class AgentCore:
             reply_text,
             route_action=route_action,
             task_id=created_task["id"] if created_task else None,
+            conversation_id=conv_id,
         )
         await self.hub.broadcast("chat.message", agent_msg)
         self.db.add_audit(client, f"chat.{route_action}", clean[:120], "ok")
         return {
             "ok": True,
+            "conversation_id": conv_id,
             "user_message": user_msg,
             "agent_message": agent_msg,
             "task": created_task,
@@ -253,6 +304,12 @@ class AgentCore:
         self.db.add_audit(client, "task.followup", f"{task_id}: {clean[:80]}", "queued")
         return updated
 
+    def _task_chat_conv_id(self, task: Optional[Dict[str, Any]]) -> Optional[str]:
+        if task and task.get("chat_conversation_id"):
+            return str(task["chat_conversation_id"])
+        active = self.db.get_active_main_conversation()
+        return str(active["id"]) if active else None
+
     async def cancel_task(self, task_id: str, client: str = "phone") -> Dict[str, Any]:
         task = self.db.get_task(task_id)
         if not task:
@@ -266,6 +323,14 @@ class AgentCore:
         step = self.db.add_task_step(task_id, "已由手机端叫停")
         await self.hub.broadcast("task.step", step)
         updated = self.db.update_task(task_id, state="canceled", result_summary="任务已取消")
+        agent_msg = self.db.add_chat_message(
+            "agent",
+            f"任务「{task['title']}」已由用户叫停取消。",
+            route_action="task_canceled",
+            task_id=task_id,
+            conversation_id=self._task_chat_conv_id(task),
+        )
+        await self.hub.broadcast("chat.message", agent_msg)
         await self.hub.broadcast("task.updated", updated)
         await self._broadcast_status()
         self.db.add_audit(client, "task.cancel", task_id, "canceled")
@@ -286,6 +351,14 @@ class AgentCore:
                 task_id = job.get("task_id")
                 if task_id:
                     updated = self.db.update_task(task_id, state="failed", result_summary=f"执行器异常: {exc}")
+                    agent_msg = self.db.add_chat_message(
+                        role="agent",
+                        text=f"【任务失败】执行器异常: {exc}",
+                        route_action="task_failed",
+                        task_id=task_id,
+                        conversation_id=self._task_chat_conv_id(updated),
+                    )
+                    await self.hub.broadcast("chat.message", agent_msg)
                     await self.hub.broadcast("task.updated", updated)
                     await self._broadcast_status()
             finally:
@@ -300,7 +373,16 @@ class AgentCore:
         task_id = task["id"]
         resolved = self.config.resolve_project(task["project"])
         if not resolved:
-            updated = self.db.update_task(task_id, state="failed", result_summary=f"项目不在白名单: {task['project']}")
+            err_msg = f"项目不在白名单: {task['project']}"
+            updated = self.db.update_task(task_id, state="failed", result_summary=err_msg)
+            agent_msg = self.db.add_chat_message(
+                role="agent",
+                text=f"【任务失败】{task['title']}\n\n{err_msg}",
+                route_action="task_failed",
+                task_id=task_id,
+                conversation_id=self._task_chat_conv_id(task),
+            )
+            await self.hub.broadcast("chat.message", agent_msg)
             await self.hub.broadcast("task.updated", updated)
             await self._broadcast_status()
             return
@@ -329,6 +411,7 @@ class AgentCore:
             prompt=prompt,
             conversation_id=task.get("conversation_id"),
             allow_rules=allow_rules,
+            auto_approve=self.config.auto_approve,
             on_step=on_step,
             on_init=on_init,
             on_pid=on_pid,
@@ -358,6 +441,14 @@ class AgentCore:
                 apr["detail"],
                 ref=task_id,
             )
+            agent_msg = self.db.add_chat_message(
+                role="agent",
+                text=f"【等待审批】任务「{task['title']}」需要你的确认：{apr['detail']}",
+                route_action="waiting_approval",
+                task_id=task_id,
+                conversation_id=self._task_chat_conv_id(task),
+            )
+            await self.hub.broadcast("chat.message", agent_msg)
             await self.hub.broadcast("approval.created", apr)
             await self.hub.broadcast("task.updated", updated)
             await self.hub.broadcast("feed.item", feed_item)
@@ -378,6 +469,14 @@ class AgentCore:
                 summary[:300],
                 ref=task_id,
             )
+            agent_msg = self.db.add_chat_message(
+                role="agent",
+                text=f"【任务完成】{task['title']}\n\n{summary}",
+                route_action="task_completed",
+                task_id=task_id,
+                conversation_id=self._task_chat_conv_id(task),
+            )
+            await self.hub.broadcast("chat.message", agent_msg)
             await self.hub.broadcast("task.updated", updated)
             await self.hub.broadcast("feed.item", feed_item)
             await self._broadcast_status()
@@ -396,6 +495,14 @@ class AgentCore:
             err_msg[:300],
             ref=task_id,
         )
+        agent_msg = self.db.add_chat_message(
+            role="agent",
+            text=f"【任务失败】{task['title']}\n\n{err_msg}",
+            route_action="task_failed",
+            task_id=task_id,
+            conversation_id=self._task_chat_conv_id(task),
+        )
+        await self.hub.broadcast("chat.message", agent_msg)
         await self.hub.broadcast("task.updated", updated)
         await self.hub.broadcast("feed.item", feed_item)
         await self._broadcast_status()
@@ -429,12 +536,28 @@ class AgentCore:
                     step = self.db.add_task_step(task_id, f"用户拒绝了操作：{apr['detail'][:100]}")
                     await self.hub.broadcast("task.step", step)
                     updated = self.db.update_task(task_id, state="canceled", result_summary="用户拒绝了审批请求")
+                    agent_msg = self.db.add_chat_message(
+                        role="agent",
+                        text=f"任务「{task['title']}」已被用户拒绝审批，已终止。",
+                        route_action="task_canceled",
+                        task_id=task_id,
+                        conversation_id=self._task_chat_conv_id(task),
+                    )
+                    await self.hub.broadcast("chat.message", agent_msg)
                     await self.hub.broadcast("task.updated", updated)
                 else:
                     allow_rules = [apr["allow_rule"]] if apr.get("allow_rule") else None
                     step = self.db.add_task_step(task_id, f"用户已同意：{apr['detail'][:100]}")
                     await self.hub.broadcast("task.step", step)
                     updated = self.db.update_task(task_id, state="queued")
+                    agent_msg = self.db.add_chat_message(
+                        role="agent",
+                        text=f"已批准操作（{apr['detail']}），任务「{task['title']}」继续执行。",
+                        route_action="add_to_task",
+                        task_id=task_id,
+                        conversation_id=self._task_chat_conv_id(task),
+                    )
+                    await self.hub.broadcast("chat.message", agent_msg)
                     await self.hub.broadcast("task.updated", updated)
                     await self.queue.put(
                         {

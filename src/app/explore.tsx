@@ -1,90 +1,92 @@
 import * as Clipboard from 'expo-clipboard';
 import Constants, { ExecutionEnvironment } from 'expo-constants';
-import * as Device from 'expo-device';
-import { useFocusEffect } from 'expo-router';
+import { type Href, useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
 import {
   Alert,
+  KeyboardAvoidingView,
+  Modal,
   Platform,
   Pressable,
+  RefreshControl,
   ScrollView,
-  Share,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { BottomTabInset, Fonts, MaxContentWidth, Spacing } from '@/constants/theme';
-import { loadBridgeConfig } from '@/db/bridge-client';
+import { Fonts, MaxContentWidth, Spacing } from '@/constants/theme';
 import {
-  exportBackupPayload,
-  getDatabaseStats,
-  importBackupPayload,
-  listAcceptanceChecks,
-  toggleAcceptanceCheck,
-  type AcceptanceCheckItem,
-  type DatabaseStats,
-} from '@/db/database';
+  fetchAgentStatus,
+  type AgentStatus,
+} from '@/db/agent-client';
+import { loadBridgeConfig, type BridgeConfig } from '@/db/bridge-client';
+import { getDatabaseStats, type DatabaseStats } from '@/db/database';
 import {
   buildOtaManifestUrl,
   checkAndApplyOtaUpdate,
+  formatOtaVersionLabel,
   getOtaSnapshot,
   syncOtaEndpointFromBridge,
   type OtaSnapshot,
 } from '@/db/ota-client';
-import {
-  clearSecretMemo,
-  readSecretMemo,
-  writeSecretMemo,
-  type SecureVaultState,
-} from '@/db/secure-vault';
 import { useTheme } from '@/hooks/use-theme';
 
-function formatTimestamp(iso: string): string {
+function formatTimestamp(iso: string | null): string {
   if (!iso) return '-';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
   return d.toLocaleString();
 }
 
-export default function BackupAndVerifyScreen() {
+export default function MeScreen() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
+  const router = useRouter();
 
-  const appName = Constants.expoConfig?.name ?? 'MyPersonalApp';
   const appVersion = Constants.expoConfig?.version ?? '1.0.0';
-  const iosBuildNumber = Constants.expoConfig?.ios?.buildNumber ?? '1';
   const bundleId = Constants.expoConfig?.ios?.bundleIdentifier ?? 'com.attentionaiyee.mypersonalapp';
 
+  const [refreshing, setRefreshing] = useState(false);
   const [stats, setStats] = useState<DatabaseStats | null>(null);
-  const [checks, setChecks] = useState<AcceptanceCheckItem[]>([]);
-  const [vault, setVault] = useState<SecureVaultState>({ available: false, value: null });
+  const [bridgeCfg, setBridgeCfg] = useState<BridgeConfig | null>(null);
+  const [agentStatus, setAgentStatus] = useState<AgentStatus | null>(null);
+  const [agentErr, setAgentErr] = useState<string | null>(null);
   const [otaSnapshot, setOtaSnapshot] = useState<OtaSnapshot>(() => getOtaSnapshot());
-  const [otaBridgeUrl, setOtaBridgeUrl] = useState('');
   const [otaBusy, setOtaBusy] = useState(false);
 
-  const [secretInput, setSecretInput] = useState('');
-  const [backupJsonInput, setBackupJsonInput] = useState('');
+  const [settingsVisible, setSettingsVisible] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{
     kind: 'success' | 'error';
     text: string;
   } | null>(null);
 
+
   const loadAll = useCallback(async () => {
-    const [nextStats, nextChecks, nextVault, bridgeCfg] = await Promise.all([
-      getDatabaseStats(),
-      listAcceptanceChecks(),
-      readSecretMemo(),
-      loadBridgeConfig(),
-    ]);
-    syncOtaEndpointFromBridge(bridgeCfg);
-    setStats(nextStats);
-    setChecks(nextChecks);
-    setVault(nextVault);
-    setOtaSnapshot(getOtaSnapshot());
-    setOtaBridgeUrl(buildOtaManifestUrl(bridgeCfg.url));
+    try {
+      const [nextStats, cfg] = await Promise.all([getDatabaseStats(), loadBridgeConfig()]);
+      syncOtaEndpointFromBridge(cfg);
+      setStats(nextStats);
+      setBridgeCfg(cfg);
+      setOtaSnapshot(getOtaSnapshot());
+
+      if (cfg.url && cfg.token) {
+        try {
+          const st = await fetchAgentStatus(cfg);
+          setAgentStatus(st);
+          setAgentErr(null);
+        } catch (err) {
+          setAgentStatus(null);
+          setAgentErr(err instanceof Error ? err.message : '连接失败');
+        }
+      } else {
+        setAgentStatus(null);
+        setAgentErr('未配置连接');
+      }
+    } finally {
+      setRefreshing(false);
+    }
   }, []);
 
   useFocusEffect(
@@ -93,144 +95,12 @@ export default function BackupAndVerifyScreen() {
     }, [loadAll])
   );
 
-  const handleToggleCheck = async (id: string) => {
-    await toggleAcceptanceCheck(id);
-    await loadAll();
-  };
-
-  const handleCopyBackup = async () => {
-    try {
-      const payload = await exportBackupPayload(appVersion);
-      const serialized = JSON.stringify(payload, null, 2);
-      await Clipboard.setStringAsync(serialized);
-      setBackupJsonInput(serialized);
-      setStatusMessage({
-        kind: 'success',
-        text: `已导出并复制备份 JSON（共 ${payload.notes.length} 条笔记），可粘贴到备忘录或文件保存。`,
-      });
-    } catch (err) {
-      setStatusMessage({
-        kind: 'error',
-        text: err instanceof Error ? err.message : '导出备份失败',
-      });
-    }
-  };
-
-  const handleShareBackup = async () => {
-    try {
-      const payload = await exportBackupPayload(appVersion);
-      const serialized = JSON.stringify(payload, null, 2);
-      setBackupJsonInput(serialized);
-      await Share.share({
-        title: `MyPersonalApp-Backup-${new Date().toISOString().slice(0, 10)}.json`,
-        message: serialized,
-      });
-      setStatusMessage({
-        kind: 'success',
-        text: `已调起系统分享（共 ${payload.notes.length} 条笔记）。`,
-      });
-    } catch (err) {
-      setStatusMessage({
-        kind: 'error',
-        text: err instanceof Error ? err.message : '分享备份失败',
-      });
-    }
-  };
-
-  const handlePasteClipboard = async () => {
-    try {
-      const clip = await Clipboard.getStringAsync();
-      if (!clip.trim()) {
-        setStatusMessage({
-          kind: 'error',
-          text: '剪贴板为空，或系统未授予粘贴权限。',
-        });
-        return;
-      }
-      setBackupJsonInput(clip);
-      setStatusMessage({ kind: 'success', text: '已从剪贴板填入备份文本，可点击下方按钮恢复。' });
-    } catch (err) {
-      setStatusMessage({
-        kind: 'error',
-        text: err instanceof Error ? err.message : '读取剪贴板失败',
-      });
-    }
-  };
-
-  const executeRestore = async (mode: 'merge' | 'replace') => {
-    if (!backupJsonInput.trim()) {
-      setStatusMessage({ kind: 'error', text: '请先粘贴备份 JSON 再执行恢复。' });
-      return;
-    }
-    try {
-      const result = await importBackupPayload(backupJsonInput, mode);
-      await loadAll();
-      setStatusMessage({
-        kind: 'success',
-        text:
-          mode === 'replace'
-            ? `已覆盖恢复 ${result.importedNotes} 条笔记、${result.importedChecks} 项验收状态。`
-            : `已合并导入 ${result.importedNotes} 条笔记、${result.importedChecks} 项验收状态。`,
-      });
-    } catch (err) {
-      setStatusMessage({
-        kind: 'error',
-        text: err instanceof Error ? err.message : '恢复备份失败',
-      });
-    }
-  };
-
-  const handleRestore = (mode: 'merge' | 'replace') => {
-    if (mode === 'replace' && Platform.OS !== 'web') {
-      Alert.alert(
-        '覆盖恢复确认',
-        '覆盖恢复会先清空当前 SQLite 中的全部笔记，再写入备份中的记录。是否继续？',
-        [
-          { text: '取消', style: 'cancel' },
-          { text: '确认覆盖', style: 'destructive', onPress: () => void executeRestore('replace') },
-        ]
-      );
-      return;
-    }
-    void executeRestore(mode);
-  };
-
-  const handleSaveSecret = async () => {
-    try {
-      await writeSecretMemo(secretInput);
-      setSecretInput('');
-      await loadAll();
-      setStatusMessage({
-        kind: 'success',
-        text: '已写入 iOS Keychain（expo-secure-store），重启 App 后仍可读取。',
-      });
-    } catch (err) {
-      setStatusMessage({
-        kind: 'error',
-        text: err instanceof Error ? err.message : '写入 Keychain 失败',
-      });
-    }
-  };
-
-  const handleClearSecret = async () => {
-    try {
-      await clearSecretMemo();
-      await loadAll();
-      setStatusMessage({ kind: 'success', text: '已清除测试凭据。' });
-    } catch (err) {
-      setStatusMessage({
-        kind: 'error',
-        text: err instanceof Error ? err.message : '清除 Keychain 失败',
-      });
-    }
-  };
-
   const handleCheckOtaUpdate = async () => {
     if (otaBusy) return;
     setOtaBusy(true);
     try {
-      const bridgeCfg = await loadBridgeConfig();
-      const outcome = await checkAndApplyOtaUpdate(bridgeCfg, (msg) => {
+      const cfg = bridgeCfg ?? (await loadBridgeConfig());
+      const outcome = await checkAndApplyOtaUpdate(cfg, (msg) => {
         setStatusMessage({ kind: 'success', text: msg });
       });
       setStatusMessage({
@@ -243,6 +113,16 @@ export default function BackupAndVerifyScreen() {
     }
   };
 
+  const handleCopyPairingJson = async () => {
+    if (!bridgeCfg?.url || !bridgeCfg?.token) {
+      setStatusMessage({ kind: 'error', text: '尚未配置个人 Agent 地址与 Token' });
+      return;
+    }
+    const payload = JSON.stringify({ url: bridgeCfg.url, token: bridgeCfg.token });
+    await Clipboard.setStringAsync(payload);
+    setStatusMessage({ kind: 'success', text: '已复制当前 HTTPS 配对 JSON 到剪贴板' });
+  };
+
   const runtimeMode =
     Platform.OS === 'web'
       ? 'Web 预览'
@@ -250,335 +130,341 @@ export default function BackupAndVerifyScreen() {
         ? 'Expo Go'
         : __DEV__
           ? '原生 Debug'
-          : '独立 Release（离线可运行）';
+          : '独立 Release';
 
-  const checkedCount = checks.filter((c) => c.checked).length;
-  const contentPaddingTop = Platform.OS === 'web' ? Spacing.six + Spacing.three : insets.top + Spacing.three;
-  const contentPaddingBottom =
-    Platform.OS === 'ios' && insets.bottom >= 60
-      ? insets.bottom + Spacing.three
-      : insets.bottom + BottomTabInset + Spacing.four;
+  const contentPaddingTop =
+    Platform.OS === 'web' ? Spacing.six + Spacing.three : insets.top + Spacing.three;
 
   return (
-    <ScrollView
-      style={[styles.flex, { backgroundColor: theme.background }]}
-      keyboardShouldPersistTaps="handled"
-      contentContainerStyle={[
-        styles.scrollContent,
-        { paddingTop: contentPaddingTop, paddingBottom: contentPaddingBottom },
-      ]}>
-      <View style={styles.innerColumn}>
-        <View style={styles.headerBlock}>
-          <Text style={[styles.pageTitle, { color: theme.text }]}>备份与验收</Text>
-          <Text style={[styles.pageSubtitle, { color: theme.textSecondary }]}>
-            用于验证个人 iOS 自签真机安装的持久性、数据备份恢复与覆盖升级
-          </Text>
-        </View>
+    <View style={[styles.flex, { backgroundColor: theme.background }]}>
+      <ScrollView
+        style={styles.flex}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => {
+              setRefreshing(true);
+              void loadAll();
+            }}
+          />
+        }
+        contentContainerStyle={[
+          styles.scrollContent,
+          { paddingTop: contentPaddingTop, paddingBottom: Spacing.four },
+        ]}>
+        <View style={styles.innerColumn}>
+          <Pressable
+            onPress={() => router.push('/' as Href)}
+            hitSlop={10}
+            style={({ pressed }) => [
+              { flexDirection: 'row', alignItems: 'center', gap: 2, alignSelf: 'flex-start', opacity: pressed ? 0.6 : 1 },
+            ]}>
+            <Text style={{ color: theme.accent, fontSize: 28, lineHeight: 28, marginTop: -2 }}>‹</Text>
+            <Text style={{ color: theme.accent, fontSize: 16, fontWeight: '600' }}>对话</Text>
+          </Pressable>
 
-        {statusMessage ? (
+          <View style={styles.headerBlock}>
+            <Text style={[styles.pageTitle, { color: theme.text }]}>我的</Text>
+            <Text style={[styles.pageSubtitle, { color: theme.textSecondary }]}>
+              {formatOtaVersionLabel(otaSnapshot)}
+            </Text>
+          </View>
+
+          {statusMessage ? (
+            <View
+              style={[
+                styles.banner,
+                {
+                  backgroundColor:
+                    statusMessage.kind === 'success' ? theme.successSoft : theme.dangerSoft,
+                },
+              ]}>
+              <Text
+                style={[
+                  styles.bannerText,
+                  { color: statusMessage.kind === 'success' ? theme.success : theme.danger },
+                ]}>
+                {statusMessage.text}
+              </Text>
+            </View>
+          ) : null}
+
+          {/* Profile / Agent Overview Card */}
           <View
             style={[
-              styles.banner,
-              {
-                backgroundColor:
-                  statusMessage.kind === 'success' ? theme.successSoft : theme.dangerSoft,
-              },
+              styles.card,
+              { backgroundColor: theme.backgroundElement, borderColor: theme.border },
             ]}>
-            <Text
-              style={[
-                styles.bannerText,
-                { color: statusMessage.kind === 'success' ? theme.success : theme.danger },
-              ]}>
-              {statusMessage.text}
-            </Text>
-          </View>
-        ) : null}
-
-        {/* OTA Hot Update Card */}
-        <View
-          style={[
-            styles.card,
-            { backgroundColor: theme.backgroundElement, borderColor: theme.border },
-          ]}>
-          <View style={styles.rowBetween}>
-            <Text style={[styles.sectionTitle, { color: theme.text }]}>OTA 热更新（自托管 Bridge）</Text>
-            <Text
-              style={[
-                styles.progressBadge,
-                { color: otaSnapshot.isEnabled ? theme.success : theme.textSecondary },
-              ]}>
-              {otaSnapshot.isEnabled ? '已启用' : '未启用'}
-            </Text>
-          </View>
-          <Text style={[styles.helperText, { color: theme.textSecondary }]}>
-            装好含 OTA 的原生壳后，以后界面与 JS 功能改动无需重新打 IPA，电脑发布后点一下即可 3 秒热更新。
-          </Text>
-          <InfoRow label="Runtime 版本" value={otaSnapshot.runtimeVersion} mono />
-          <InfoRow
-            label="当前运行包"
-            value={
-              otaSnapshot.isEmbeddedLaunch
-                ? '内置原生包'
-                : otaSnapshot.updateId
-                  ? otaSnapshot.updateId.slice(0, 18)
-                  : '-'
-            }
-            mono
-          />
-          <InfoRow label="更新通道" value={otaBridgeUrl || '未配对 Bridge'} mono />
-          <Pressable
-            onPress={() => void handleCheckOtaUpdate()}
-            disabled={otaBusy}
-            style={({ pressed }) => [
-              styles.flexButton,
-              { backgroundColor: theme.accent, opacity: pressed || otaBusy ? 0.7 : 1 },
-            ]}>
-            <Text style={styles.buttonLightText}>
-              {otaBusy ? '正在检查热更新...' : '检查并应用热更新'}
-            </Text>
-          </Pressable>
-        </View>
-
-        {/* Acceptance Checklist */}
-        <View
-          style={[
-            styles.card,
-            { backgroundColor: theme.backgroundElement, borderColor: theme.border },
-          ]}>
-          <View style={styles.rowBetween}>
-            <Text style={[styles.sectionTitle, { color: theme.text }]}>真机验收清单</Text>
-            <Text style={[styles.progressBadge, { color: theme.accent }]}>
-              {checkedCount} / {checks.length}
-            </Text>
-          </View>
-          <Text style={[styles.helperText, { color: theme.textSecondary }]}>
-            勾选状态直接写入本机 SQLite，重启或覆盖升级后保持不变。
-          </Text>
-
-          <View style={styles.checkList}>
-            {checks.map((item) => (
-              <Pressable
-                key={item.id}
-                onPress={() => void handleToggleCheck(item.id)}
-                style={({ pressed }) => [
-                  styles.checkRow,
+            <View style={styles.rowBetween}>
+              <View style={styles.profileRow}>
+                <View style={[styles.avatar, { backgroundColor: theme.accentSoft }]}>
+                  <Text style={[styles.avatarText, { color: theme.accent }]}>✦</Text>
+                </View>
+                <View style={styles.flex}>
+                  <Text style={[styles.profileName, { color: theme.text }]}>个人 Agent 空间</Text>
+                  <Text style={[styles.helperText, { color: theme.textSecondary }]} numberOfLines={1}>
+                    {agentStatus?.online
+                      ? `在线 · agy ${agentStatus.agy_version}`
+                      : `离线 · ${agentErr || '未连接'}`}
+                  </Text>
+                </View>
+              </View>
+              <View
+                style={[
+                  styles.statusPill,
                   {
-                    backgroundColor: theme.background,
-                    borderColor: item.checked ? theme.success : theme.border,
-                    opacity: pressed ? 0.75 : 1,
+                    backgroundColor: agentStatus?.online ? theme.successSoft : theme.dangerSoft,
                   },
                 ]}>
-                <View
-                  style={[
-                    styles.checkbox,
-                    {
-                      backgroundColor: item.checked ? theme.success : 'transparent',
-                      borderColor: item.checked ? theme.success : theme.textSecondary,
-                    },
-                  ]}>
-                  <Text style={styles.checkboxMark}>{item.checked ? '✓' : ''}</Text>
-                </View>
                 <Text
                   style={[
-                    styles.checkLabel,
-                    {
-                      color: item.checked ? theme.textSecondary : theme.text,
-                      textDecorationLine: item.checked ? 'line-through' : 'none',
-                    },
+                    styles.statusPillText,
+                    { color: agentStatus?.online ? theme.success : theme.danger },
                   ]}>
-                  {item.label}
+                  {agentStatus?.online ? '已连接' : '未连接'}
                 </Text>
-              </Pressable>
-            ))}
-          </View>
-        </View>
+              </View>
+            </View>
 
-        {/* Backup & Restore */}
-        <View
-          style={[
-            styles.card,
-            { backgroundColor: theme.backgroundElement, borderColor: theme.border },
-          ]}>
-          <Text style={[styles.sectionTitle, { color: theme.text }]}>SQLite 备份与恢复</Text>
-          <Text style={[styles.helperText, { color: theme.textSecondary }]}>
-            升级或重签前建议先导出 JSON 留档；覆盖安装通常保留沙盒数据，但有备份更稳妥。
-          </Text>
-
-          <View style={styles.buttonRow}>
-            <Pressable
-              onPress={() => void handleCopyBackup()}
-              style={({ pressed }) => [
-                styles.flexButton,
-                { backgroundColor: theme.accent, opacity: pressed ? 0.75 : 1 },
-              ]}>
-              <Text style={styles.buttonLightText}>复制备份 JSON</Text>
-            </Pressable>
-            <Pressable
-              onPress={() => void handleShareBackup()}
-              style={({ pressed }) => [
-                styles.flexButton,
-                { backgroundColor: theme.accentSoft, opacity: pressed ? 0.75 : 1 },
-              ]}>
-              <Text style={[styles.buttonAccentText, { color: theme.accent }]}>
-                分享 / 存到文件
-              </Text>
-            </Pressable>
+            <View style={styles.statsGrid}>
+              <View style={[styles.statBox, { backgroundColor: theme.background }]}>
+                <Text style={[styles.statVal, { color: theme.text }]}>
+                  {agentStatus?.projects?.length ?? '-'}
+                </Text>
+                <Text style={[styles.statLbl, { color: theme.textSecondary }]}>托管项目</Text>
+              </View>
+              <View style={[styles.statBox, { backgroundColor: theme.background }]}>
+                <Text style={[styles.statVal, { color: theme.accent }]}>
+                  {agentStatus ? agentStatus.running_tasks + agentStatus.queued_tasks : '-'}
+                </Text>
+                <Text style={[styles.statLbl, { color: theme.textSecondary }]}>活跃任务</Text>
+              </View>
+              <View style={[styles.statBox, { backgroundColor: theme.background }]}>
+                <Text style={[styles.statVal, { color: theme.text }]}>
+                  {stats?.noteCount ?? 0}
+                </Text>
+                <Text style={[styles.statLbl, { color: theme.textSecondary }]}>随手笔记</Text>
+              </View>
+            </View>
           </View>
 
-          <View style={styles.rowBetween}>
-            <Text style={[styles.subLabel, { color: theme.text }]}>恢复备份内容（JSON）</Text>
-            <Pressable onPress={() => void handlePasteClipboard()}>
-              <Text style={[styles.linkText, { color: theme.accent }]}>从剪贴板粘贴</Text>
-            </Pressable>
-          </View>
-
-          <TextInput
-            value={backupJsonInput}
-            onChangeText={setBackupJsonInput}
-            placeholder='{"format": "mypersonalapp-backup", ...}'
-            placeholderTextColor={theme.textSecondary}
-            multiline
-            autoCapitalize="none"
-            autoCorrect={false}
-            textAlignVertical="top"
-            style={[
-              styles.codeInput,
-              {
-                color: theme.text,
-                backgroundColor: theme.background,
-                borderColor: theme.border,
-              },
-            ]}
-          />
-
-          <View style={styles.buttonRow}>
-            <Pressable
-              onPress={() => handleRestore('merge')}
-              style={({ pressed }) => [
-                styles.flexButton,
-                { backgroundColor: theme.successSoft, opacity: pressed ? 0.75 : 1 },
-              ]}>
-              <Text style={[styles.buttonAccentText, { color: theme.success }]}>合并导入</Text>
-            </Pressable>
-            <Pressable
-              onPress={() => handleRestore('replace')}
-              style={({ pressed }) => [
-                styles.flexButton,
-                { backgroundColor: theme.dangerSoft, opacity: pressed ? 0.75 : 1 },
-              ]}>
-              <Text style={[styles.buttonAccentText, { color: theme.danger }]}>覆盖恢复</Text>
-            </Pressable>
-          </View>
-        </View>
-
-        {/* SecureStore (iOS Keychain) Test */}
-        <View
-          style={[
-            styles.card,
-            { backgroundColor: theme.backgroundElement, borderColor: theme.border },
-          ]}>
-          <Text style={[styles.sectionTitle, { color: theme.text }]}>
-            Keychain 安全存储测试（expo-secure-store）
-          </Text>
-          <Text style={[styles.helperText, { color: theme.textSecondary }]}>
-            用于验证敏感凭据（如 API Key / Token）能否在免费自签 App 中正常读写并持久化。
-          </Text>
-
+          {/* Menu List (Memory, OTA, Settings) */}
           <View
             style={[
-              styles.kvBox,
-              { backgroundColor: theme.background, borderColor: theme.border },
+              styles.menuCard,
+              { backgroundColor: theme.backgroundElement, borderColor: theme.border },
             ]}>
-            <Text style={[styles.kvLabel, { color: theme.textSecondary }]}>当前存储状态</Text>
-            <Text style={[styles.kvValue, { color: theme.text }]}>
-              {vault.available
-                ? vault.value
-                  ? `已保存：${vault.value}`
-                  : '可用（当前未保存内容）'
-                : (vault.error ?? '不可用')}
-            </Text>
-          </View>
-
-          <TextInput
-            value={secretInput}
-            onChangeText={setSecretInput}
-            placeholder="输入任意测试口令（仅存本机 Keychain，不联网）"
-            placeholderTextColor={theme.textSecondary}
-            autoCapitalize="none"
-            autoCorrect={false}
-            style={[
-              styles.input,
-              {
-                color: theme.text,
-                backgroundColor: theme.background,
-                borderColor: theme.border,
-              },
-            ]}
-          />
-
-          <View style={styles.buttonRow}>
             <Pressable
-              onPress={() => void handleSaveSecret()}
+              onPress={() => router.navigate({ pathname: '/memory', params: { from: '/explore' } } as Href)}
               style={({ pressed }) => [
-                styles.flexButton,
-                { backgroundColor: theme.accent, opacity: pressed ? 0.75 : 1 },
+                styles.menuRow,
+                { borderBottomColor: theme.border, opacity: pressed ? 0.7 : 1 },
               ]}>
-              <Text style={styles.buttonLightText}>写入 Keychain</Text>
+              <View style={styles.menuLeft}>
+                <Text style={[styles.menuTitle, { color: theme.text }]}>🧠 长期记忆 (memory.md)</Text>
+                <Text style={[styles.menuSub, { color: theme.textSecondary }]}>
+                  查看和编辑 Agent 的跨对话记忆与偏好
+                </Text>
+              </View>
+              <Text style={[styles.menuArrow, { color: theme.textSecondary }]}>›</Text>
             </Pressable>
+
             <Pressable
-              onPress={() => void handleClearSecret()}
+              onPress={() => void handleCheckOtaUpdate()}
+              disabled={otaBusy}
               style={({ pressed }) => [
-                styles.flexButton,
-                { backgroundColor: theme.background, borderColor: theme.border, borderWidth: 1, opacity: pressed ? 0.75 : 1 },
+                styles.menuRow,
+                { borderBottomColor: theme.border, opacity: pressed || otaBusy ? 0.7 : 1 },
               ]}>
-              <Text style={[styles.buttonAccentText, { color: theme.textSecondary }]}>清除</Text>
+              <View style={styles.menuLeft}>
+                <Text style={[styles.menuTitle, { color: theme.text }]}>↻ 检查 OTA 热更新</Text>
+                <Text style={[styles.menuSub, { color: theme.textSecondary }]} numberOfLines={1}>
+                  {otaSnapshot.note || formatOtaVersionLabel(otaSnapshot)}
+                </Text>
+              </View>
+              <Text style={[styles.menuArrow, { color: theme.accent }]}>
+                {otaBusy ? '检查中…' : '›'}
+              </Text>
+            </Pressable>
+
+            <Pressable
+              onPress={() => void handleCopyPairingJson()}
+              style={({ pressed }) => [
+                styles.menuRow,
+                { borderBottomColor: theme.border, opacity: pressed ? 0.7 : 1 },
+              ]}>
+              <View style={styles.menuLeft}>
+                <Text style={[styles.menuTitle, { color: theme.text }]}>🔗 复制当前配对 JSON</Text>
+                <Text style={[styles.menuSub, { color: theme.textSecondary }]} numberOfLines={1}>
+                  {bridgeCfg?.url || '未配置'}
+                </Text>
+              </View>
+              <Text style={[styles.menuArrow, { color: theme.textSecondary }]}>›</Text>
+            </Pressable>
+
+            <Pressable
+              onPress={() => setSettingsVisible(true)}
+              style={({ pressed }) => [
+                styles.menuRowLast,
+                { opacity: pressed ? 0.7 : 1 },
+              ]}>
+              <View style={styles.menuLeft}>
+                <Text style={[styles.menuTitle, { color: theme.text }]}>⚙ 设置</Text>
+                <Text style={[styles.menuSub, { color: theme.textSecondary }]}>
+                  版本详情、连接测试、应用信息
+                </Text>
+              </View>
+              <Text style={[styles.menuArrow, { color: theme.textSecondary }]}>›</Text>
             </Pressable>
           </View>
         </View>
+      </ScrollView>
 
-        {/* Build & Device Diagnostics */}
-        <View
-          style={[
-            styles.card,
-            { backgroundColor: theme.backgroundElement, borderColor: theme.border },
-          ]}>
-          <Text style={[styles.sectionTitle, { color: theme.text }]}>运行环境与构建信息</Text>
-          <InfoRow label="应用名称" value={appName} />
-          <InfoRow label="版本 / 构建号" value={`v${appVersion} (Build ${iosBuildNumber})`} />
-          <InfoRow label="配置 Bundle ID" value={bundleId} mono />
-          <InfoRow label="运行模式" value={runtimeMode} />
-          <InfoRow
-            label="设备信息"
-            value={
-              Platform.OS === 'web'
-                ? 'Browser'
-                : `${Device.modelName ?? 'iOS Device'} · ${Device.osName ?? Platform.OS} ${Device.osVersion ?? ''}`
-            }
-          />
-          <InfoRow
-            label="SQLite 迁移版本"
-            value={stats ? `user_version = ${stats.schemaVersion}` : '-'}
-            mono
-          />
-          <InfoRow label="累计冷启动次数" value={stats ? `${stats.launchCount} 次` : '-'} />
-          <InfoRow label="首次启动时间" value={formatTimestamp(stats?.firstLaunchAt ?? '')} />
-        </View>
-      </View>
-    </ScrollView>
+      {/* Settings Modal inside "我的" */}
+      <Modal
+        visible={settingsVisible}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setSettingsVisible(false)}>
+        <KeyboardAvoidingView
+          style={styles.modalBackdrop}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+          <View style={[styles.modalSheet, styles.modalTall, { backgroundColor: theme.background }]}>
+            <View style={styles.modalHeader}>
+              <Text style={[styles.modalTitle, { color: theme.text }]}>设置</Text>
+              <Pressable onPress={() => setSettingsVisible(false)}>
+                <Text style={[styles.modalClose, { color: theme.accent }]}>完成</Text>
+              </Pressable>
+            </View>
+
+            <ScrollView
+              keyboardDismissMode="interactive"
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={styles.modalScrollContent}>
+              {/* Version & OTA */}
+              <View
+                style={[
+                  styles.card,
+                  { backgroundColor: theme.backgroundElement, borderColor: theme.border },
+                ]}>
+                <View style={styles.rowBetween}>
+                  <Text style={[styles.sectionTitle, { color: theme.text }]}>版本与 OTA 热更新</Text>
+                  <Text
+                    style={[
+                      styles.badgeText,
+                      { color: otaSnapshot.isEnabled ? theme.success : theme.textSecondary },
+                    ]}>
+                    {otaSnapshot.isEnabled ? '已启用' : '未启用'}
+                  </Text>
+                </View>
+                <InfoRow label="当前版本" value={formatOtaVersionLabel(otaSnapshot)} mono />
+                <InfoRow label="更新说明" value={otaSnapshot.note || '无'} />
+                <InfoRow label="发布时间" value={formatTimestamp(otaSnapshot.createdAt)} />
+                <InfoRow
+                  label="OTA 通道"
+                  value={bridgeCfg?.url ? buildOtaManifestUrl(bridgeCfg.url) : '未配对'}
+                  mono
+                />
+                <Pressable
+                  onPress={() => void handleCheckOtaUpdate()}
+                  disabled={otaBusy}
+                  style={({ pressed }) => [
+                    styles.flexButton,
+                    { backgroundColor: theme.accent, opacity: pressed || otaBusy ? 0.7 : 1 },
+                  ]}>
+                  <Text style={styles.buttonLightText}>
+                    {otaBusy ? '正在检查热更新...' : '检查并应用热更新'}
+                  </Text>
+                </Pressable>
+              </View>
+
+              {/* Agent Connection */}
+              <View
+                style={[
+                  styles.card,
+                  { backgroundColor: theme.backgroundElement, borderColor: theme.border },
+                ]}>
+                <View style={styles.rowBetween}>
+                  <Text style={[styles.sectionTitle, { color: theme.text }]}>个人 Agent 连接</Text>
+                  <Text
+                    style={[
+                      styles.badgeText,
+                      { color: agentStatus?.online ? theme.success : theme.danger },
+                    ]}>
+                    {agentStatus?.online ? '在线' : '离线'}
+                  </Text>
+                </View>
+                <InfoRow label="服务地址" value={bridgeCfg?.url || '未配置'} mono />
+                <InfoRow
+                  label="执行引擎"
+                  value={
+                    agentStatus
+                      ? `agy ${agentStatus.agy_version} · 并发 ${agentStatus.concurrency}`
+                      : agentErr || '-'
+                  }
+                />
+                <View style={styles.buttonRow}>
+                  <Pressable
+                    onPress={() => void loadAll()}
+                    style={({ pressed }) => [
+                      styles.flexButton,
+                      { backgroundColor: theme.background, opacity: pressed ? 0.75 : 1 },
+                    ]}>
+                    <Text style={[styles.buttonAccentText, { color: theme.text }]}>测试连接</Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => void handleCopyPairingJson()}
+                    style={({ pressed }) => [
+                      styles.flexButton,
+                      { backgroundColor: theme.accentSoft, opacity: pressed ? 0.75 : 1 },
+                    ]}>
+                    <Text style={[styles.buttonAccentText, { color: theme.accent }]}>
+                      复制配对 JSON
+                    </Text>
+                  </Pressable>
+                </View>
+              </View>
+
+              {/* Device Info */}
+              <View
+                style={[
+                  styles.card,
+                  { backgroundColor: theme.backgroundElement, borderColor: theme.border },
+                ]}>
+                <Text style={[styles.sectionTitle, { color: theme.text }]}>应用信息</Text>
+                <InfoRow label="版本" value={`v${appVersion}`} mono />
+                <InfoRow label="Bundle ID" value={bundleId} mono />
+                <InfoRow label="运行环境" value={runtimeMode} />
+                <InfoRow label="存储引擎" value={stats?.storageEngine ?? 'expo-sqlite'} mono />
+              </View>
+            </ScrollView>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
+    </View>
   );
 }
 
-function InfoRow({ label, value, mono = false }: { label: string; value: string; mono?: boolean }) {
+function InfoRow({
+  label,
+  value,
+  mono = false,
+}: {
+  label: string;
+  value: string;
+  mono?: boolean;
+}) {
   const theme = useTheme();
   return (
     <View style={[styles.infoRow, { borderBottomColor: theme.border }]}>
       <Text style={[styles.infoLabel, { color: theme.textSecondary }]}>{label}</Text>
       <Text
+        selectable
         style={[
           styles.infoValue,
-          { color: theme.text, fontFamily: mono ? Fonts.mono : undefined, fontSize: mono ? 12 : 13 },
-        ]}
-        selectable>
+          { color: theme.text, fontFamily: mono ? Fonts.mono : Fonts.sans },
+        ]}>
         {value}
       </Text>
     </View>
@@ -586,12 +472,10 @@ function InfoRow({ label, value, mono = false }: { label: string; value: string;
 }
 
 const styles = StyleSheet.create({
-  flex: {
-    flex: 1,
-  },
+  flex: { flex: 1 },
   scrollContent: {
-    alignItems: 'center',
     paddingHorizontal: Spacing.three,
+    alignItems: 'center',
   },
   innerColumn: {
     width: '100%',
@@ -599,16 +483,14 @@ const styles = StyleSheet.create({
     gap: Spacing.three,
   },
   headerBlock: {
-    gap: 2,
+    gap: 4,
   },
   pageTitle: {
-    fontSize: 28,
+    fontSize: 26,
     fontWeight: '700',
-    letterSpacing: -0.4,
   },
   pageSubtitle: {
-    fontSize: 13,
-    lineHeight: 18,
+    fontSize: 12,
   },
   banner: {
     borderRadius: 12,
@@ -618,71 +500,174 @@ const styles = StyleSheet.create({
   bannerText: {
     fontSize: 13,
     fontWeight: '600',
-    lineHeight: 18,
   },
   card: {
     borderRadius: 16,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderWidth: 1,
     padding: Spacing.three,
     gap: 12,
+  },
+  profileRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    flex: 1,
+  },
+  avatar: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarText: {
+    fontSize: 20,
+    fontWeight: '700',
+  },
+  profileName: {
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  statusPill: {
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  statusPillText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  statsGrid: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  statBox: {
+    flex: 1,
+    borderRadius: 12,
+    paddingVertical: 10,
+    alignItems: 'center',
+    gap: 2,
+  },
+  statVal: {
+    fontSize: 18,
+    fontWeight: '700',
+  },
+  statLbl: {
+    fontSize: 11,
+  },
+  menuCard: {
+    borderRadius: 16,
+    borderWidth: 1,
+    overflow: 'hidden',
+  },
+  menuRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: Spacing.three,
+    paddingVertical: 14,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    gap: 12,
+  },
+  menuRowLast: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: Spacing.three,
+    paddingVertical: 14,
+    gap: 12,
+  },
+  menuLeft: {
+    flex: 1,
+    gap: 3,
+  },
+  menuTitle: {
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  menuSub: {
+    fontSize: 12,
+  },
+  menuArrow: {
+    fontSize: 20,
+    fontWeight: '500',
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.48)',
+    justifyContent: 'flex-end',
+  },
+  modalSheet: {
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    padding: Spacing.three,
+    paddingBottom: 34,
+    gap: 12,
+  },
+  modalTall: {
+    maxHeight: '88%',
+  },
+  modalScrollContent: {
+    gap: 12,
+    paddingBottom: 12,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  modalTitle: {
+    fontSize: 18,
+    fontWeight: '700',
+  },
+  modalClose: {
+    fontSize: 15,
+    fontWeight: '600',
   },
   rowBetween: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
+    gap: Spacing.two,
   },
   sectionTitle: {
     fontSize: 16,
     fontWeight: '700',
   },
-  progressBadge: {
-    fontSize: 14,
+  badgeText: {
+    fontSize: 13,
     fontWeight: '700',
   },
   helperText: {
     fontSize: 13,
     lineHeight: 19,
   },
-  checkList: {
-    gap: 8,
-  },
-  checkRow: {
+  infoRow: {
     flexDirection: 'row',
+    justifyContent: 'space-between',
     alignItems: 'center',
-    gap: 10,
-    borderWidth: 1,
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 11,
+    gap: Spacing.two,
+    paddingVertical: 6,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  checkbox: {
-    width: 22,
-    height: 22,
-    borderRadius: 6,
-    borderWidth: 1.5,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  checkboxMark: {
-    color: '#FFFFFF',
+  infoLabel: {
     fontSize: 13,
-    fontWeight: '800',
   },
-  checkLabel: {
-    flex: 1,
-    fontSize: 14,
-    lineHeight: 20,
-    fontWeight: '500',
+  infoValue: {
+    fontSize: 12,
+    fontWeight: '600',
+    flexShrink: 1,
+    textAlign: 'right',
   },
   buttonRow: {
     flexDirection: 'row',
-    gap: 10,
+    gap: Spacing.two,
   },
   flexButton: {
     flex: 1,
     borderRadius: 12,
-    paddingVertical: 12,
+    paddingVertical: 11,
+    paddingHorizontal: 12,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -703,51 +688,12 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '600',
   },
-  input: {
-    borderWidth: 1,
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    fontSize: 14,
-  },
   codeInput: {
     borderWidth: 1,
     borderRadius: 12,
     paddingHorizontal: 12,
     paddingVertical: 10,
-    minHeight: 110,
     fontSize: 12,
-    fontFamily: Fonts.mono,
-  },
-  kvBox: {
-    borderWidth: 1,
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    gap: 4,
-  },
-  kvLabel: {
-    fontSize: 12,
-  },
-  kvValue: {
-    fontSize: 14,
-    fontWeight: '600',
-  },
-  infoRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    gap: 12,
-    paddingVertical: 8,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  infoLabel: {
-    fontSize: 13,
-  },
-  infoValue: {
-    fontSize: 13,
-    fontWeight: '600',
-    flexShrink: 1,
-    textAlign: 'right',
+    minHeight: 84,
   },
 });

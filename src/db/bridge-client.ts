@@ -1,6 +1,8 @@
 import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 
+import { deleteAppMetaValue, getAppMetaValue, setAppMetaValue } from '@/db/database';
+
 const BRIDGE_CONFIG_KEY = 'mypersonalapp.bridge_config';
 const REQUEST_TIMEOUT_MS = 15000;
 
@@ -117,11 +119,38 @@ const DEFAULT_CONFIG: BridgeConfig = {
   url: '',
   token: '',
   defaultModel: 'gemini-3.8-flash-medium',
-  defaultMode: 'balanced',
+  defaultMode: 'full',
   defaultCwd: '',
 };
 
 let webMemoryConfig: string | null = null;
+
+function parseSerializedBridgeConfig(raw: string | null): BridgeConfig | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<BridgeConfig>;
+    const url = typeof parsed.url === 'string' ? normalizeBridgeUrl(parsed.url) : '';
+    const token = typeof parsed.token === 'string' ? parsed.token.trim() : '';
+    if (!url && !token) return null;
+    return {
+      url,
+      token,
+      defaultModel:
+        typeof parsed.defaultModel === 'string' && parsed.defaultModel
+          ? parsed.defaultModel
+          : DEFAULT_CONFIG.defaultModel,
+      defaultMode:
+        parsed.defaultMode === 'plan' ||
+        parsed.defaultMode === 'full' ||
+        parsed.defaultMode === 'balanced'
+          ? parsed.defaultMode
+          : 'balanced',
+      defaultCwd: typeof parsed.defaultCwd === 'string' ? parsed.defaultCwd : '',
+    };
+  } catch {
+    return null;
+  }
+}
 
 export function normalizeBridgeUrl(raw: string): string {
   const trimmed = raw.trim().replace(/\/+$/, '');
@@ -161,34 +190,50 @@ export function parsePairingText(raw: string): { url: string; token: string } | 
 }
 
 export async function loadBridgeConfig(): Promise<BridgeConfig> {
-  try {
+  if (Platform.OS === 'web') {
     let raw: string | null = null;
-    if (Platform.OS === 'web') {
+    try {
       raw =
         typeof window !== 'undefined' && window.localStorage
           ? window.localStorage.getItem(BRIDGE_CONFIG_KEY)
           : webMemoryConfig;
-    } else {
-      raw = await SecureStore.getItemAsync(BRIDGE_CONFIG_KEY);
+    } catch {
+      raw = webMemoryConfig;
     }
-    if (!raw) return { ...DEFAULT_CONFIG };
-    const parsed = JSON.parse(raw) as Partial<BridgeConfig>;
-    return {
-      url: typeof parsed.url === 'string' ? normalizeBridgeUrl(parsed.url) : '',
-      token: typeof parsed.token === 'string' ? parsed.token.trim() : '',
-      defaultModel:
-        typeof parsed.defaultModel === 'string' && parsed.defaultModel
-          ? parsed.defaultModel
-          : DEFAULT_CONFIG.defaultModel,
-      defaultMode:
-        parsed.defaultMode === 'plan' || parsed.defaultMode === 'full' || parsed.defaultMode === 'balanced'
-          ? parsed.defaultMode
-          : 'balanced',
-      defaultCwd: typeof parsed.defaultCwd === 'string' ? parsed.defaultCwd : '',
-    };
-  } catch {
-    return { ...DEFAULT_CONFIG };
+    return parseSerializedBridgeConfig(raw) ?? { ...DEFAULT_CONFIG };
   }
+
+  let sqliteRaw: string | null = null;
+  let keychainRaw: string | null = null;
+  try {
+    sqliteRaw = await getAppMetaValue(BRIDGE_CONFIG_KEY);
+  } catch {
+    sqliteRaw = null;
+  }
+  try {
+    keychainRaw = await SecureStore.getItemAsync(BRIDGE_CONFIG_KEY);
+  } catch {
+    keychainRaw = null;
+  }
+
+  const fromSqlite = parseSerializedBridgeConfig(sqliteRaw);
+  const fromKeychain = parseSerializedBridgeConfig(keychainRaw);
+  const validSqlite = fromSqlite && fromSqlite.url && fromSqlite.token ? fromSqlite : null;
+  const validKeychain = fromKeychain && fromKeychain.url && fromKeychain.token ? fromKeychain : null;
+
+  const chosen = validSqlite ?? validKeychain ?? fromSqlite ?? fromKeychain;
+  if (!chosen) return { ...DEFAULT_CONFIG };
+
+  // Auto-heal the sibling store so subsequent OTA reloads always find config in both SQLite and Keychain.
+  const serialized = JSON.stringify(chosen);
+  if (validKeychain && !validSqlite) {
+    void setAppMetaValue(BRIDGE_CONFIG_KEY, serialized).catch(() => undefined);
+  } else if (validSqlite && !validKeychain) {
+    void SecureStore.setItemAsync(BRIDGE_CONFIG_KEY, serialized, {
+      keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY,
+    }).catch(() => undefined);
+  }
+  return chosen;
 }
 
 export async function saveBridgeConfig(config: BridgeConfig): Promise<BridgeConfig> {
@@ -209,9 +254,10 @@ export async function saveBridgeConfig(config: BridgeConfig): Promise<BridgeConf
     return sanitized;
   }
 
+  await setAppMetaValue(BRIDGE_CONFIG_KEY, serialized).catch(() => undefined);
   await SecureStore.setItemAsync(BRIDGE_CONFIG_KEY, serialized, {
     keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY,
-  });
+  }).catch(() => undefined);
   return sanitized;
 }
 
@@ -223,7 +269,8 @@ export async function clearBridgeConfig(): Promise<void> {
     }
     return;
   }
-  await SecureStore.deleteItemAsync(BRIDGE_CONFIG_KEY);
+  await deleteAppMetaValue(BRIDGE_CONFIG_KEY).catch(() => undefined);
+  await SecureStore.deleteItemAsync(BRIDGE_CONFIG_KEY).catch(() => undefined);
 }
 
 async function requestJson<T>(

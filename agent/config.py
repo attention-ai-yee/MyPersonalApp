@@ -63,6 +63,7 @@ def _default_config_dict() -> dict:
         "concurrency": 2,
         "default_model": "gemini-3.8-flash-medium",
         "max_main_turns": 30,
+        "auto_approve": True,
         "agy_bin": default_agy,
         "server": {
             "host": "127.0.0.1",
@@ -120,6 +121,7 @@ class AgentConfig:
     concurrency: int = 2
     default_model: str = "gemini-3.8-flash-medium"
     max_main_turns: int = 30
+    auto_approve: bool = True
     agy_bin: str = ""
     host: str = "127.0.0.1"
     port: int = 8788
@@ -166,6 +168,7 @@ def load_config() -> AgentConfig:
         concurrency=max(1, min(4, int(raw.get("concurrency", 2)))),
         default_model=str(raw.get("default_model") or "gemini-3.8-flash-medium"),
         max_main_turns=max(5, int(raw.get("max_main_turns", 30))),
+        auto_approve=bool(raw.get("auto_approve", True)),
         agy_bin=str(raw.get("agy_bin") or fallback_agy),
         host=str(srv.get("host") or "127.0.0.1"),
         port=int(srv.get("port") or 8788),
