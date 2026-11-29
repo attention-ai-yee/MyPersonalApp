@@ -1,3 +1,4 @@
+import { HeaderAction, PageHeader, pageStyles } from '@/components/page-header';
 import { type Href, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
 import {
@@ -88,23 +89,14 @@ export default function MemoryScreen() {
   };
 
   const inputStyle = [styles.input, { backgroundColor: theme.backgroundElement, borderColor: theme.border, color: theme.text }];
-  const target = ['/workbench', '/notes', '/explore'].includes(from ?? '') ? from! : '/';
+  const target = from === '/workbench' || from === '/notes' || from === '/explore' ? from : '/';
   return (
     <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      style={[styles.screen, { backgroundColor: theme.background, paddingTop: insets.top }]}>
+      style={[styles.screen, { backgroundColor: theme.background }]}>
+      <PageHeader title="长期记忆" onBack={() => router.navigate(target as Href)}
+        trailing={<HeaderAction label={saving ? '保存中…' : '保存'} disabled={!dirty || loading || saving || conflict} onPress={() => void save()} />} />
       <View style={styles.page}>
-        <View style={styles.header}>
-          <Pressable accessibilityRole="button" accessibilityLabel="返回" hitSlop={8} onPress={() => router.navigate(target as Href)}>
-            <Text style={[styles.action, { color: theme.accent }]}>‹ 返回</Text>
-          </Pressable>
-          <Pressable accessibilityRole="button" disabled={!dirty || loading || saving || conflict} onPress={() => void save()}>
-            <Text style={[styles.action, { color: dirty && !loading && !saving && !conflict ? theme.accent : theme.textSecondary }]}>
-              {saving ? '保存中…' : '保存'}
-            </Text>
-          </Pressable>
-        </View>
-        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.content, { paddingBottom: Math.max(24, insets.bottom) }]}>
-          <Text accessibilityRole="header" style={[styles.title, { color: theme.text }]}>长期记忆</Text>
+        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={[pageStyles.content, { paddingBottom: Math.max(24, insets.bottom) }]}>
           {loading && <ActivityIndicator color={theme.accent} />}
           {unpaired && !loading && <View style={styles.group}>
             <Text style={{ color: theme.textSecondary }}>连接个人 Agent 后，即可配置和编辑长期记忆。</Text>
@@ -147,14 +139,10 @@ export default function MemoryScreen() {
 const styles = StyleSheet.create({
   screen: { flex: 1 },
   page: { flex: 1, width: '100%', maxWidth: MaxContentWidth, alignSelf: 'center' },
-  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 20, minHeight: 48 },
-  action: { fontSize: 16, fontWeight: '600', paddingVertical: 8 },
-  content: { padding: 20, gap: 18 },
-  title: { fontSize: 30, fontWeight: '700' },
   modes: { flexDirection: 'row', borderRadius: 12, padding: 3 },
   mode: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 40, borderRadius: 10 },
   label: { fontSize: 15, fontWeight: '600' },
   group: { gap: 8 },
-  input: { minHeight: 48, fontSize: 16, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, padding: 12 },
+  input: { minHeight: 48, fontSize: 16, ...pageStyles.field, padding: 12 },
   editor: { minHeight: 280, lineHeight: 22, fontFamily: Fonts.mono },
 });

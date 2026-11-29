@@ -62,6 +62,7 @@ async def require_auth(request: Request) -> str:
 
 
 class ChatRequest(BaseModel):
+    request_id: Optional[str] = None
     text: str
     attachments: Optional[List[str]] = None
     conversation_id: Optional[str] = None
@@ -120,7 +121,7 @@ async def api_projects(_client: str = Depends(require_auth)):
 async def api_chat(body: ChatRequest, client: str = Depends(require_auth)):
     if not body.text.strip():
         raise HTTPException(status_code=400, detail="消息内容不能为空")
-    return await core.handle_chat(body.text, body.attachments, conversation_id=body.conversation_id, client=client)
+    return await core.handle_chat(body.text, body.attachments, conversation_id=body.conversation_id, client=client, request_id=body.request_id)
 
 
 @app.get("/api/conversations")

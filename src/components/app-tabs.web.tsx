@@ -7,9 +7,10 @@ import {
   TabTriggerSlotProps,
   TabListProps,
 } from 'expo-router/ui';
-import { Pressable, View, StyleSheet } from 'react-native';
+import { Pressable, View, StyleSheet, useWindowDimensions } from 'react-native';
 
 import { MaxContentWidth, Spacing } from '@/constants/theme';
+import { useTheme } from '@/hooks/use-theme';
 
 import { ThemedText } from './themed-text';
 import { ThemedView } from './themed-view';
@@ -54,12 +55,14 @@ export function TabButton({ children, isFocused, ref: _ref, ...props }: TabTrigg
 }
 
 export function CustomTabList(props: TabListProps) {
+  const compact = useWindowDimensions().width < 560;
+  const theme = useTheme();
   return (
-    <View {...props} style={styles.tabListContainer}>
+    <View {...props} style={[styles.tabListContainer, { backgroundColor: theme.backgroundElement }]}>
       <ThemedView type="backgroundElement" style={styles.innerContainer}>
-        <ThemedText type="smallBold" style={styles.brandText}>
+        {!compact && <ThemedText type="smallBold" style={styles.brandText}>
           MyPersonalApp
-        </ThemedText>
+        </ThemedText>}
         {props.children}
       </ThemedView>
     </View>
@@ -69,7 +72,8 @@ export function CustomTabList(props: TabListProps) {
 const styles = StyleSheet.create({
   tabListContainer: {
     width: '100%',
-    padding: Spacing.three,
+    paddingHorizontal: Spacing.three,
+    paddingVertical: Spacing.one,
     justifyContent: 'center',
     alignItems: 'center',
     flexDirection: 'row',
@@ -81,7 +85,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     flexGrow: 1,
-    gap: Spacing.two,
+    justifyContent: 'center',
+    gap: Spacing.one,
     maxWidth: MaxContentWidth,
   },
   brandText: {
@@ -92,7 +97,7 @@ const styles = StyleSheet.create({
   },
   tabButtonView: {
     paddingVertical: Spacing.one,
-    paddingHorizontal: Spacing.three,
-    borderRadius: Spacing.three,
+    paddingHorizontal: 10,
+    borderRadius: 12,
   },
 });

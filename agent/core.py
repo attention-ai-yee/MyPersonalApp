@@ -143,6 +143,7 @@ class AgentCore:
         attachments: Optional[List[str]] = None,
         conversation_id: Optional[str] = None,
         client: str = "phone",
+        request_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         clean = text.strip()
         if attachments:
@@ -167,6 +168,7 @@ class AgentCore:
             agent_msg = self.db.add_chat_message(
                 "agent",
                 "当前处于「急停暂停」状态，暂不派发新任务。请先在工作台点击恢复后再试。",
+                process_summary="Agent 收到消息时处于暂停状态，未调用模型。",
                 route_action="reply",
                 conversation_id=conv_id,
             )
@@ -189,15 +191,26 @@ class AgentCore:
         ][:5]
         recent_msgs = self.db.list_chat_messages(limit=15, conversation_id=conv_id)
 
+        activity: list[str] = []
+
+        async def report(text: str) -> None:
+            activity.append(text)
+            if request_id:
+                await self.hub.broadcast("chat.progress", {
+                    "request_id": request_id, "conversation_id": conv_id, "text": "\n".join(activity),
+                })
+
         try:
+            memory = self.read_memory()
             decision = await self.brain.route(
-                memory_text=self.read_memory(),
+                memory_text=memory,
                 projects=self.config.projects,
                 active_tasks=active_tasks,
                 recent_tasks=recent_tasks,
                 recent_messages=recent_msgs,
                 message=clean,
                 conversation_id=main_conv.get("agy_conversation_id"),
+                on_step=report,
             )
             self._main_turn_count += 1
             if decision.conversation_id:
@@ -206,6 +219,7 @@ class AgentCore:
             agent_msg = self.db.add_chat_message(
                 "agent",
                 f"大脑路由异常：{exc}",
+                process_summary="\n".join([*activity, "请求模型失败"]),
                 route_action="reply",
                 conversation_id=conv_id,
             )
@@ -250,7 +264,8 @@ class AgentCore:
                 target = recent_tasks[0]
             if target:
                 followup = decision.task_prompt.strip() or clean
-                self.db.add_task_step(target["id"], f"收到补充要求：{followup[:120]}")
+                step = self.db.add_task_step(target["id"], f"收到补充要求：{followup[:120]}")
+                await self.hub.broadcast("task.step", step)
                 if target["state"] == "waiting_approval":
                     reply_text = reply_text or f"已记录补充要求到任务「{target['title']}」，等待你处理当前审批后继续。"
                 else:
@@ -267,12 +282,19 @@ class AgentCore:
         if not reply_text:
             reply_text = "收到。"
 
+        if created_task:
+            await report(f"已派给 {created_task['project']} · {created_task['title']}")
+        elif route_action == "ask_user":
+            await report("需要你补充信息后继续")
+        elif decision.answer_basis:
+            await report(decision.answer_basis)
         agent_msg = self.db.add_chat_message(
             "agent",
             reply_text,
             route_action=route_action,
             task_id=created_task["id"] if created_task else None,
             conversation_id=conv_id,
+            process_summary="\n".join(activity),
         )
         await self.hub.broadcast("chat.message", agent_msg)
         self.db.add_audit(client, f"chat.{route_action}", clean[:120], "ok")
@@ -406,6 +428,7 @@ class AgentCore:
             else:
                 self.active_pids[task_id] = pid
 
+        await on_step(f"开始任务 · {task['project']} / {task['title']}")
         result: TaskTurnResult = await self.brain.run_task_turn(
             project_path=project_path,
             prompt=prompt,

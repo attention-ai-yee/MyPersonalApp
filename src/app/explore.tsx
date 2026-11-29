@@ -1,9 +1,10 @@
+import { NavIcon } from '@/components/nav-icon';
+import { PageHeader, pageStyles } from '@/components/page-header';
 import * as Clipboard from 'expo-clipboard';
 import Constants, { ExecutionEnvironment } from 'expo-constants';
 import { type Href, useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
 import {
-  Alert,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -132,11 +133,9 @@ export default function MeScreen() {
           ? '原生 Debug'
           : '独立 Release';
 
-  const contentPaddingTop =
-    Platform.OS === 'web' ? Spacing.six + Spacing.three : insets.top + Spacing.three;
-
   return (
     <View style={[styles.flex, { backgroundColor: theme.background }]}>
+      <PageHeader title="我的" onBack={() => router.navigate('/')} />
       <ScrollView
         style={styles.flex}
         refreshControl={
@@ -150,26 +149,9 @@ export default function MeScreen() {
         }
         contentContainerStyle={[
           styles.scrollContent,
-          { paddingTop: contentPaddingTop, paddingBottom: Spacing.four },
+          { paddingTop: Spacing.three, paddingBottom: Math.max(insets.bottom + 16, Spacing.four) },
         ]}>
         <View style={styles.innerColumn}>
-          <Pressable
-            onPress={() => router.push('/' as Href)}
-            hitSlop={10}
-            style={({ pressed }) => [
-              { flexDirection: 'row', alignItems: 'center', gap: 2, alignSelf: 'flex-start', opacity: pressed ? 0.6 : 1 },
-            ]}>
-            <Text style={{ color: theme.accent, fontSize: 28, lineHeight: 28, marginTop: -2 }}>‹</Text>
-            <Text style={{ color: theme.accent, fontSize: 16, fontWeight: '600' }}>对话</Text>
-          </Pressable>
-
-          <View style={styles.headerBlock}>
-            <Text style={[styles.pageTitle, { color: theme.text }]}>我的</Text>
-            <Text style={[styles.pageSubtitle, { color: theme.textSecondary }]}>
-              {formatOtaVersionLabel(otaSnapshot)}
-            </Text>
-          </View>
-
           {statusMessage ? (
             <View
               style={[
@@ -260,8 +242,9 @@ export default function MeScreen() {
                 styles.menuRow,
                 { borderBottomColor: theme.border, opacity: pressed ? 0.7 : 1 },
               ]}>
+              <NavIcon name="bookmark" fallback="◇" size={20} color={theme.accent} />
               <View style={styles.menuLeft}>
-                <Text style={[styles.menuTitle, { color: theme.text }]}>🧠 长期记忆 (memory.md)</Text>
+                <Text style={[styles.menuTitle, { color: theme.text }]}>长期记忆</Text>
                 <Text style={[styles.menuSub, { color: theme.textSecondary }]}>
                   查看和编辑 Agent 的跨对话记忆与偏好
                 </Text>
@@ -276,8 +259,9 @@ export default function MeScreen() {
                 styles.menuRow,
                 { borderBottomColor: theme.border, opacity: pressed || otaBusy ? 0.7 : 1 },
               ]}>
+              <NavIcon name="arrow.clockwise" fallback="↻" size={20} color={theme.accent} />
               <View style={styles.menuLeft}>
-                <Text style={[styles.menuTitle, { color: theme.text }]}>↻ 检查 OTA 热更新</Text>
+                <Text style={[styles.menuTitle, { color: theme.text }]}>检查 OTA 热更新</Text>
                 <Text style={[styles.menuSub, { color: theme.textSecondary }]} numberOfLines={1}>
                   {otaSnapshot.note || formatOtaVersionLabel(otaSnapshot)}
                 </Text>
@@ -293,8 +277,9 @@ export default function MeScreen() {
                 styles.menuRow,
                 { borderBottomColor: theme.border, opacity: pressed ? 0.7 : 1 },
               ]}>
+              <NavIcon name="link" fallback="↗" size={20} color={theme.accent} />
               <View style={styles.menuLeft}>
-                <Text style={[styles.menuTitle, { color: theme.text }]}>🔗 复制当前配对 JSON</Text>
+                <Text style={[styles.menuTitle, { color: theme.text }]}>复制当前配对 JSON</Text>
                 <Text style={[styles.menuSub, { color: theme.textSecondary }]} numberOfLines={1}>
                   {bridgeCfg?.url || '未配置'}
                 </Text>
@@ -308,8 +293,9 @@ export default function MeScreen() {
                 styles.menuRowLast,
                 { opacity: pressed ? 0.7 : 1 },
               ]}>
+              <NavIcon name="gearshape" fallback="⚙" size={20} color={theme.accent} />
               <View style={styles.menuLeft}>
-                <Text style={[styles.menuTitle, { color: theme.text }]}>⚙ 设置</Text>
+                <Text style={[styles.menuTitle, { color: theme.text }]}>设置</Text>
                 <Text style={[styles.menuSub, { color: theme.textSecondary }]}>
                   版本详情、连接测试、应用信息
                 </Text>
@@ -372,7 +358,7 @@ export default function MeScreen() {
                     styles.flexButton,
                     { backgroundColor: theme.accent, opacity: pressed || otaBusy ? 0.7 : 1 },
                   ]}>
-                  <Text style={styles.buttonLightText}>
+                  <Text style={[styles.buttonLightText, { color: theme.onAccent }]}>
                     {otaBusy ? '正在检查热更新...' : '检查并应用热更新'}
                   </Text>
                 </Pressable>
@@ -482,16 +468,6 @@ const styles = StyleSheet.create({
     maxWidth: MaxContentWidth,
     gap: Spacing.three,
   },
-  headerBlock: {
-    gap: 4,
-  },
-  pageTitle: {
-    fontSize: 26,
-    fontWeight: '700',
-  },
-  pageSubtitle: {
-    fontSize: 12,
-  },
   banner: {
     borderRadius: 12,
     paddingHorizontal: 14,
@@ -502,8 +478,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   card: {
-    borderRadius: 16,
-    borderWidth: 1,
+    ...pageStyles.card,
     padding: Spacing.three,
     gap: 12,
   },
@@ -556,8 +531,7 @@ const styles = StyleSheet.create({
     fontSize: 11,
   },
   menuCard: {
-    borderRadius: 16,
-    borderWidth: 1,
+    ...pageStyles.card,
     overflow: 'hidden',
   },
   menuRow: {
@@ -630,10 +604,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: Spacing.two,
   },
-  sectionTitle: {
-    fontSize: 16,
-    fontWeight: '700',
-  },
+  sectionTitle: pageStyles.sectionTitle,
   badgeText: {
     fontSize: 13,
     fontWeight: '700',
@@ -672,7 +643,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   buttonLightText: {
-    color: '#FFFFFF',
     fontSize: 14,
     fontWeight: '700',
   },

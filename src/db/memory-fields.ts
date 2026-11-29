@@ -32,8 +32,9 @@ export function editMemoryField(content: string, field: MemoryField, value: stri
   const line = prefix + value;
   if (index >= 0) lines[index] = line;
   else if (value) {
-    if (end === lines.length && lines.at(-1) === '') lines.pop();
-    lines.splice(end, 0, line);
+    if (!content) return line;
+    const insertAt = end === lines.length && lines.at(-1) === '' ? end - 1 : end;
+    lines.splice(insertAt, 0, line);
   }
   return lines.join(newline);
 }

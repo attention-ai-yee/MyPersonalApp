@@ -1,3 +1,5 @@
+import { NavIcon } from '@/components/nav-icon';
+import { HeaderAction, PageHeader } from '@/components/page-header';
 import { requireOptionalNativeModule } from 'expo';
 import * as Clipboard from 'expo-clipboard';
 import { Image } from 'expo-image';
@@ -622,52 +624,16 @@ export function AppleNoteEditor({
 
   return (
     <KeyboardAvoidingView
-      style={[styles.root, { backgroundColor: theme.background }]}
+      style={[styles.root, { backgroundColor: theme.backgroundElement }]}
       accessibilityViewIsModal
       onAccessibilityEscape={() => zoomImageUri ? setZoomImageUri(null) : void handleBack()}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      {/* iOS Notes Top Navigation Bar */}
-      <View
-        style={[
-          styles.navBar,
-          {
-            paddingTop: insets.top + 6,
-            borderBottomColor: theme.border,
-            backgroundColor: theme.background,
-          },
-        ]}>
-        <Pressable
-          onPress={() => void handleBack()}
-          hitSlop={10}
-          style={({ pressed }) => [styles.backBtn, { opacity: pressed ? 0.6 : 1 }]}>
-          <Text style={[styles.backChevron, { color: theme.accent }]}>‹</Text>
-          <Text style={[styles.backText, { color: theme.accent }]}>备忘录</Text>
-        </Pressable>
-
-        <View style={styles.navRight}>
-          {saveState === 'saving' ? (
-            <Text style={[styles.saveHint, { color: theme.textSecondary }]}>保存中…</Text>
-          ) : saveState === 'saved' ? (
-            <Text style={[styles.saveHint, { color: theme.textSecondary }]}>已保存</Text>
-          ) : null}
-
-          <Pressable
-            onPress={() => void handleMoreMenu()}
-            hitSlop={8}
-            style={({ pressed }) => [
-              styles.circleAction,
-              { borderColor: theme.accent, opacity: pressed ? 0.6 : 1 },
-            ]}>
-            <Text style={[styles.moreDots, { color: theme.accent }]}>⋯</Text>
-          </Pressable>
-
-          {keyboardVisible ? (
-            <Pressable onPress={() => void handleDone()} hitSlop={8}>
-              <Text style={[styles.doneText, { color: theme.accent }]}>完成</Text>
-            </Pressable>
-          ) : null}
-        </View>
-      </View>
+      <PageHeader title="笔记" onBack={() => void handleBack()}
+        subtitle={saveState === 'saving' ? '保存中…' : saveState === 'saved' ? '已保存' : undefined}
+        trailing={<>
+          <HeaderAction label="更多操作" icon="ellipsis" fallback="···" onPress={() => void handleMoreMenu()} />
+          {keyboardVisible && <HeaderAction label="完成" onPress={() => void handleDone()} />}
+        </>} />
 
       {/* Full-screen borderless writing canvas */}
       <ScrollView
@@ -703,13 +669,13 @@ export function AppleNoteEditor({
                   style={[
                     styles.tagOption,
                     {
-                      backgroundColor: selected ? theme.accent : theme.backgroundElement,
+                      backgroundColor: selected ? theme.accentSoft : theme.backgroundElement,
                     },
                   ]}>
                   <Text
                     style={[
                       styles.tagOptionText,
-                      { color: selected ? '#FFFFFF' : theme.textSecondary },
+                      { color: selected ? theme.accent : theme.textSecondary },
                     ]}>
                     {t}
                   </Text>
@@ -788,7 +754,7 @@ export function AppleNoteEditor({
                       backgroundColor: blk.checked ? theme.accent : 'transparent',
                     },
                   ]}>
-                  {blk.checked ? <Text style={styles.todoCheck}>✓</Text> : null}
+                  {blk.checked ? <Text style={[styles.todoCheck, { color: theme.onAccent }]}>✓</Text> : null}
                 </Pressable>
                 <TextInput
                   ref={(el) => {
@@ -920,12 +886,12 @@ export function AppleNoteEditor({
                 onPress={() => setActiveBlockType(opt.type)}
                 style={[
                   styles.formatChip,
-                  { backgroundColor: isSelected ? theme.accent : theme.background },
+                  { backgroundColor: isSelected ? theme.accentSoft : theme.background },
                 ]}>
                 <Text
                   style={[
                     styles.formatChipText,
-                    { color: isSelected ? '#FFFFFF' : theme.text },
+                    { color: isSelected ? theme.accent : theme.text },
                   ]}>
                   {opt.label}
                 </Text>
@@ -978,8 +944,8 @@ export function AppleNoteEditor({
           </Text>
         </Pressable>
 
-        <Pressable onPress={() => void handleInsertImage()} style={styles.toolIconBtn}>
-          <Text style={[styles.toolIconText, { color: theme.text }]}>🖼</Text>
+        <Pressable accessibilityRole="button" accessibilityLabel="插入图片" onPress={() => void handleInsertImage()} style={styles.toolIconBtn}>
+          <NavIcon name="photo" fallback="▧" size={20} color={theme.text} />
         </Pressable>
 
         {keyboardVisible ? (
@@ -1006,54 +972,6 @@ export function AppleNoteEditor({
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
-  navBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 14,
-    paddingBottom: 10,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  backBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 2,
-  },
-  backChevron: {
-    fontSize: 30,
-    lineHeight: 30,
-    fontWeight: '400',
-    marginTop: -2,
-  },
-  backText: {
-    fontSize: 17,
-    fontWeight: '500',
-  },
-  navRight: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 14,
-  },
-  saveHint: {
-    fontSize: 12,
-  },
-  circleAction: {
-    width: 26,
-    height: 26,
-    borderRadius: 13,
-    borderWidth: 1.5,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  moreDots: {
-    fontSize: 14,
-    fontWeight: '700',
-    lineHeight: 16,
-  },
-  doneText: {
-    fontSize: 17,
-    fontWeight: '600',
-  },
   canvas: {
     flex: 1,
   },
@@ -1152,7 +1070,6 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   todoCheck: {
-    color: '#FFFFFF',
     fontSize: 12,
     fontWeight: '800',
   },

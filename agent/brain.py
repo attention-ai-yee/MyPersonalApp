@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import subprocess
 import uuid
 from abc import ABC, abstractmethod
@@ -17,8 +18,10 @@ from agent.config import HOME_DIR, TMP_DIR
 ROUTE_SCHEMA = {
     "type": "object",
     "properties": {
+        "activity": {"type": "string"},
         "action": {"enum": ["reply", "new_task", "add_to_task", "ask_user"]},
         "reply": {"type": "string"},
+        "answer_basis": {"type": "string"},
         "project": {"type": "string"},
         "task_id": {"type": "string"},
         "task_title": {"type": "string"},
@@ -43,6 +46,7 @@ class RouteDecision:
     task_title: str = ""
     task_prompt: str = ""
     conversation_id: Optional[str] = None
+    answer_basis: str = ""
 
 
 @dataclass
@@ -73,6 +77,7 @@ class Brain(ABC):
         recent_messages: List[Dict[str, Any]],
         message: str,
         conversation_id: Optional[str],
+        on_step: Optional[Callable[[str], Awaitable[None]]] = None,
     ) -> RouteDecision:
         ...
 
@@ -132,6 +137,7 @@ class AgyBrain(Brain):
         recent_messages: List[Dict[str, Any]],
         message: str,
         conversation_id: Optional[str],
+        on_step: Optional[Callable[[str], Awaitable[None]]] = None,
     ) -> RouteDecision:
         schema_path = self._ensure_route_schema_file()
         proj_list = "\n".join(f"- {name}: {path}" for name, path in projects.items()) or "（无）"
@@ -157,6 +163,8 @@ class AgyBrain(Brain):
         prompt = (
             "你是用户的个人 Agent 路由大脑，当前运行在无项目代码的 home 目录。\n"
             "【重要约束】严禁调用任何工具（包括 read/list/run_command 等），只能直接分析并返回符合 JSON Schema 的结构化判断。\n\n"
+            "先填写 activity，给用户一句具体、简短的工作说明，点明本题的对象和方法，例如「把房租和交通费分别折算为月支出」。问候等无需说明时留空。不要声称已执行外部操作。\n"
+            "在 answer_basis 中用一句中文说明可向用户核实的依据、方法或限制。写具体用到的数据、算式或引用的任务名；没有可核实依据时留空。\n"
             "决策规则：\n"
             "1. action='reply'：普通聊天、问答、咨询、确认信息，或用户询问最近任务状态/结果时直接结合【最近已完成/已结束任务】或对话上下文填写 reply 回复用户。\n"
             "2. action='new_task'：用户要求在某个白名单项目里查看代码、修改文件、修复问题、跑测试，或者要求操作/遥控电脑桌面软件（如打开或操作 ChatGPT、微信、浏览器、截屏、点击输入等，此时 project 选 'Desktop'，并在 task_prompt 中说明可用 `python -m agent.desktop_ctl` 命令）。必须填写 project（精确等于白名单项目名）、task_title（简短中文标题）、task_prompt（给执行 Agent 的清晰完整任务指令）、reply（简短告知用户已开任务）。\n"
@@ -174,7 +182,7 @@ class AgyBrain(Brain):
             "-p",
             prompt,
             "--output-format",
-            "json",
+            "stream-json",
             "--json-schema",
             str(schema_path),
             "--model",
@@ -188,28 +196,53 @@ class AgyBrain(Brain):
             self.agy_bin,
             *args,
             cwd=str(HOME_DIR),
+            limit=4 * 1024 * 1024,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             creationflags=_win_no_window(),
         )
-        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=120)
-        raw_out = stdout.decode("utf-8", "ignore").strip()
-        raw_err = stderr.decode("utf-8", "ignore").strip()
-
         parsed: Dict[str, Any] = {}
-        if raw_out:
-            try:
-                parsed = json.loads(raw_out)
-            except json.JSONDecodeError:
-                # Try last line if extra stdout lines appeared
-                for line in reversed(raw_out.splitlines()):
-                    line = line.strip()
-                    if line.startswith("{"):
-                        try:
-                            parsed = json.loads(line)
-                            break
-                        except Exception:
-                            pass
+        assert proc.stdout is not None and proc.stderr is not None
+
+        async def collect_route() -> None:
+            nonlocal parsed
+            prefix = ""
+            reading_activity = True
+            async for line in proc.stdout:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if event.get("event") == "init" and on_step:
+                    subject = " ".join(message.split())[:52]
+                    await on_step(f"正在判断「{subject}」能否直接回答，或需交给项目执行")
+                elif event.get("event") == "step_update" and reading_activity and on_step:
+                    step = event.get("step_update") or {}
+                    if step.get("step_type") == "agent_response":
+                        prefix += str(step.get("text_delta") or "")
+                        match = re.match(r'^\s*\{\s*"activity"\s*:\s*', prefix)
+                        if match:
+                            try:
+                                description, _ = json.JSONDecoder().raw_decode(prefix[match.end():])
+                            except ValueError:
+                                pass
+                            else:
+                                reading_activity = False
+                                if isinstance(description, str) and description.strip():
+                                    await on_step(" ".join(description.split())[:120])
+                        if len(prefix) > 2048:
+                            reading_activity = False
+                elif event.get("event") == "result":
+                    parsed = event.get("result") or {}
+
+        try:
+            _, stderr = await asyncio.wait_for(asyncio.gather(collect_route(), proc.stderr.read()), timeout=120)
+            await proc.wait()
+        finally:
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+        raw_err = stderr.decode("utf-8", "replace").strip()
 
         conv_out = parsed.get("conversation_id") or conversation_id
         struct = parsed.get("structured_output")
@@ -227,12 +260,50 @@ class AgyBrain(Brain):
         return RouteDecision(
             action=str(struct.get("action") or "reply"),
             reply=str(struct.get("reply") or ""),
+            answer_basis=str(struct.get("answer_basis") or "").strip()[:500],
             project=str(struct.get("project") or ""),
             task_id=str(struct.get("task_id") or ""),
             task_title=str(struct.get("task_title") or ""),
             task_prompt=str(struct.get("task_prompt") or ""),
             conversation_id=conv_out,
         )
+
+    @staticmethod
+    def _tool_activity(name: str, params: Dict[str, Any], project_path: str) -> str:
+        def value(*keys: str) -> str:
+            return next((" ".join(str(params[k]).split()) for k in keys if params.get(k)), "")
+
+        path = value("Path", "AbsolutePath", "TargetFile", "FilePath", "DirectoryPath",
+                     "SearchDirectory", "SearchPath", "Directory", "path", "file_path")
+        if path and os.path.isabs(path):
+            try:
+                relative = os.path.relpath(path, project_path)
+                path = relative if not relative.startswith("..") else os.path.basename(path)
+            except ValueError:
+                path = os.path.basename(path)
+        target = path.replace("\\", "/")[:120]
+        if name == "run_command":
+            command = value("CommandLine", "command")
+            # Display the program and familiar subcommand, never arbitrary arguments.
+            match = re.match(r"(?:[\w.:-]+[/\\])*([\w.-]+)(?:\s+([\w.-]+))?", command)
+            if not match:
+                return "执行终端命令"
+            program, sub = match.groups()
+            words = [program]
+            if sub in {"run", "test", "build", "status", "diff", "log", "install", "check", "--noEmit"}:
+                words.append(sub)
+            if words == ["npm", "run"]:
+                script = re.match(r"npm\s+run\s+([\w:-]+)", command)
+                if script:
+                    words.append(script.group(1))
+            return "运行 " + " ".join(words)
+        if name in {"grep_search", "find_by_name", "search_files", "search_web"}:
+            query = value("Query", "Pattern", "SearchTerm", "query", "pattern")
+            return "搜索" + (f"「{query[:60]}」" if query else "") + (f"（{target}）" if target else "")
+        verb = {"read_file": "读取", "view_file": "读取", "list_dir": "列出目录",
+                "list_directory": "列出目录", "write_to_file": "写入", "replace_file_content": "编辑",
+                "multi_replace_file_content": "编辑", "sed_file": "编辑"}.get(name, name)
+        return f"{verb} {target}".strip()
 
     @staticmethod
     def _extract_allow_rule(tool_name: str, params: Dict[str, Any]) -> tuple[str, str]:
@@ -302,6 +373,8 @@ class AgyBrain(Brain):
             denied_detail = ""
             allow_rule = ""
             saw_denied_actions = False
+            response_steps = set()
+            tool_states = set()
 
             async def _read_stdout() -> None:
                 nonlocal conv_id, text_buf, final_status, final_error, final_usage
@@ -332,6 +405,10 @@ class AgyBrain(Brain):
                             await on_init(conv_id)
                         stype = su.get("step_type")
                         if stype == "agent_response" and isinstance(su.get("text_delta"), str):
+                            index = su.get("step_index")
+                            if su["text_delta"].strip() and index not in response_steps:
+                                response_steps.add(index)
+                                await on_step("正在撰写任务回复")
                             text_buf += su["text_delta"]
                         elif stype == "tool":
                             tname = str(su.get("tool_name") or (su.get("tool_info") or {}).get("name") or "tool")
@@ -341,17 +418,19 @@ class AgyBrain(Brain):
                             err_obj = tinfo.get("error") or {}
                             err_msg = str(err_obj.get("message") or "")
 
+                            key = (su.get("step_index"), state)
+                            if key[0] is not None and key in tool_states:
+                                continue
+                            tool_states.add(key)
+                            activity = self._tool_activity(tname, params, project_path)
                             if state == "ACTIVE":
-                                summary = f"调用 {tname}"
-                                if isinstance(params.get("CommandLine"), str):
-                                    summary += f": {params['CommandLine'][:80]}"
-                                await on_step(summary)
+                                await on_step(f"开始 · {activity}")
                             elif state == "DONE":
                                 dur = su.get("duration_seconds")
-                                dur_txt = f" ({dur:.1f}s)" if isinstance(dur, (int, float)) else ""
-                                await on_step(f"完成 {tname}{dur_txt}")
+                                duration = f"（{dur:.1f} 秒）" if isinstance(dur, (int, float)) else ""
+                                await on_step(f"完成 · {activity}{duration}")
                             elif state == "ERROR":
-                                await on_step(f"受限/失败 {tname}: {err_msg[:100]}")
+                                await on_step(f"失败 · {activity}")
                                 if "permission" in err_msg.lower() or "denied" in err_msg.lower():
                                     denied_tool = tname
                                     allow_rule, denied_detail = self._extract_allow_rule(tname, params)

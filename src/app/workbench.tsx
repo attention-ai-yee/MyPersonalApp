@@ -1,3 +1,4 @@
+import { PageHeader, pageStyles } from '@/components/page-header';
 import { type Href, useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import {
@@ -308,8 +309,7 @@ export default function WorkbenchScreen() {
     }
   };
 
-  const topPad = Platform.OS === 'web' ? Spacing.six + Spacing.three : insets.top + Spacing.three;
-  const bottomPad = Spacing.four;
+  const bottomPad = Math.max(insets.bottom + 16, Spacing.four);
 
   const badgeToneColor = (tone: 'accent' | 'warning' | 'success' | 'danger' | 'muted') => {
     if (tone === 'accent') return { bg: theme.accentSoft, fg: theme.accent };
@@ -377,6 +377,7 @@ export default function WorkbenchScreen() {
 
   return (
     <View style={[styles.flex, { backgroundColor: theme.background }]}>
+      <PageHeader title="工作台" onBack={() => router.navigate('/')} />
       <ScrollView
         style={styles.flex}
         keyboardDismissMode="interactive"
@@ -392,19 +393,9 @@ export default function WorkbenchScreen() {
         }
         contentContainerStyle={[
           styles.scrollContent,
-          { paddingTop: topPad, paddingBottom: bottomPad },
+          { paddingTop: Spacing.three, paddingBottom: bottomPad },
         ]}>
         <View style={styles.inner}>
-          <Pressable
-            onPress={() => router.push('/' as Href)}
-            hitSlop={10}
-            style={({ pressed }) => [
-              { flexDirection: 'row', alignItems: 'center', gap: 2, alignSelf: 'flex-start', opacity: pressed ? 0.6 : 1 },
-            ]}>
-            <Text style={{ color: theme.accent, fontSize: 28, lineHeight: 28, marginTop: -2 }}>‹</Text>
-            <Text style={{ color: theme.accent, fontSize: 16, fontWeight: '600' }}>对话</Text>
-          </Pressable>
-
           {/* Status Card */}
           <View
             style={[
@@ -428,7 +419,7 @@ export default function WorkbenchScreen() {
                   ]}
                 />
                 <View style={styles.flex}>
-                  <Text style={[styles.pageTitle, { color: theme.text }]}>个人工作台</Text>
+                  <Text style={[pageStyles.sectionTitle, { color: theme.text }]}>Agent 状态</Text>
                   <Text style={[styles.subText, { color: theme.textSecondary }]}>
                     {!configured
                       ? '请先在「对话」页配置 Agent 连接'
@@ -467,7 +458,7 @@ export default function WorkbenchScreen() {
                       styles.actionBtnText,
                       { color: status?.auto_approve !== false ? theme.success : theme.warning },
                     ]}>
-                    {status?.auto_approve !== false ? '⚡ 自动审批: 开' : '🛡 自动审批: 关'}
+                    {status?.auto_approve !== false ? '自动审批已开' : '自动审批已关'}
                   </Text>
                 </Pressable>
                 <Pressable
@@ -592,7 +583,7 @@ export default function WorkbenchScreen() {
                     style={[
                       styles.smallBtn,
                       {
-                        backgroundColor: active ? theme.accent : theme.background,
+                        backgroundColor: active ? theme.accentSoft : theme.background,
                         borderWidth: StyleSheet.hairlineWidth,
                         borderColor: active ? theme.accent : theme.border,
                       },
@@ -600,7 +591,7 @@ export default function WorkbenchScreen() {
                     <Text
                       style={[
                         styles.smallBtnText,
-                        { color: active ? '#FFFFFF' : theme.textSecondary },
+                        { color: active ? theme.accent : theme.textSecondary },
                       ]}>
                       {label}
                     </Text>
@@ -785,7 +776,7 @@ export default function WorkbenchScreen() {
                 onPress={() => void handleSendFollowup()}
                 disabled={detailBusy || !followupInput.trim()}
                 style={[styles.smallBtn, { backgroundColor: theme.accent }]}>
-                <Text style={[styles.smallBtnText, { color: '#FFFFFF' }]}>补充</Text>
+                <Text style={[styles.smallBtnText, { color: theme.onAccent }]}>补充</Text>
               </Pressable>
               {detailTask && ['queued', 'running', 'waiting_approval'].includes(detailTask.state) ? (
                 <Pressable
@@ -815,18 +806,16 @@ const styles = StyleSheet.create({
   scrollContent: { alignItems: 'center', paddingHorizontal: Spacing.three },
   inner: { width: '100%', maxWidth: MaxContentWidth, gap: Spacing.three },
   card: {
-    borderRadius: 16,
-    borderWidth: StyleSheet.hairlineWidth,
+    ...pageStyles.card,
     padding: Spacing.three,
     gap: 10,
   },
   rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   statusLeft: { flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 },
   dot: { width: 10, height: 10, borderRadius: 5 },
-  pageTitle: { fontSize: 22, fontWeight: '700' },
-  sectionTitle: { fontSize: 16, fontWeight: '700' },
+  sectionTitle: pageStyles.sectionTitle,
   countBadge: { fontSize: 14, fontWeight: '700' },
-  subText: { fontSize: 13, lineHeight: 19 },
+  subText: pageStyles.caption,
   actionRow: { flexDirection: 'row', flexWrap: 'nowrap', gap: 8, marginTop: 4 },
   actionBtn: {
     flex: 1,

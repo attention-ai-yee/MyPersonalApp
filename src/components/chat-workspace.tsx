@@ -174,7 +174,23 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [pinnedProject, setPinnedProject] = useState<string | null>(null);
   const [projectPickerVisible, setProjectPickerVisible] = useState(false);
-  const [latestStepMap, setLatestStepMap] = useState<Record<string, string>>({});
+  const [taskSteps, setTaskSteps] = useState<Record<string, AgentTaskStep[]>>({});
+  const mergeSteps = useCallback((taskId: string, incoming: AgentTaskStep[]) => {
+    setTaskSteps(prev => {
+      const bySeq = new Map((prev[taskId] ?? []).map(step => [step.seq, step]));
+      for (const step of incoming) bySeq.set(step.seq, step);
+      return { ...prev, [taskId]: [...bySeq.values()].sort((a, b) => a.seq - b.seq) };
+    });
+  }, []);
+  const activityOwner = useMemo(() => {
+    const owners = new Map<string, string>();
+    for (const msg of messages) {
+      if (msg.task_id && (!owners.has(msg.task_id) || ['new_task', 'add_to_task'].includes(msg.route_action ?? ''))) {
+        owners.set(msg.task_id, msg.id);
+      }
+    }
+    return owners;
+  }, [messages]);
 
   const [drawerVisible, setDrawerVisible] = useState(false);
   useEffect(() => setDrawerVisible(false), [pathname]);
@@ -215,12 +231,21 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
 
   const refreshTaskDetail = useCallback(async (cfg: BridgeConfig, taskId: string) => {
     const detail = await getAgentTaskDetail(cfg, taskId);
+    mergeSteps(taskId, detail.steps);
     if (detailTaskIdRef.current === taskId) {
       setDetailTask(detail.task);
       setDetailSteps(detail.steps);
       setDetailApprovals(detail.approvals);
     }
-  }, []);
+  }, [mergeSteps]);
+
+  useEffect(() => {
+    if (!config.url || !config.token) return;
+    const ids = [...activityOwner].filter(([taskId, msgId]) =>
+      expandedProcess === msgId || ['running', 'queued'].includes(tasksMap[taskId]?.state)
+    ).map(([taskId]) => taskId);
+    for (const taskId of ids) void refreshTaskDetail(config, taskId).catch(() => undefined);
+  }, [activityOwner, config, expandedProcess, refreshTaskDetail, tasksMap]);
 
   const syncAll = useCallback(async (cfg: BridgeConfig, silent = false, convOverride?: string | null) => {
     if (!cfg.url || !cfg.token) {
@@ -277,7 +302,9 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
 
       wsCleanupRef.current = connectAgentWebSocket(cfg, (event, payload) => {
         const data = (payload ?? {}) as Record<string, unknown>;
-        if (event === 'chat.progress') {
+        if (event === 'socket.reopened') {
+          void syncAll(cfg, true);
+        } else if (event === 'chat.progress') {
           const detail = data.text;
           if (typeof detail === 'string') setPendingTurn(turn => turn && turn.id === data.request_id ? { ...turn, detail } : turn);
         } else if (event === 'chat' || event === 'chat.message') {
@@ -338,7 +365,7 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
           const step = (data.step ?? data) as AgentTaskStep | undefined;
           const taskId = String(data.task_id ?? step?.task_id ?? '');
           if (taskId && step?.text) {
-            setLatestStepMap((prev) => ({ ...prev, [taskId]: step.text }));
+            mergeSteps(taskId, [step]);
           }
           if (taskId && detailTaskIdRef.current === taskId && step && step.seq !== undefined) {
             setDetailSteps((prev) => {
@@ -361,7 +388,7 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
         }
       });
     },
-    [refreshTaskDetail, scrollToBottom],
+    [mergeSteps, refreshTaskDetail, scrollToBottom, syncAll],
   );
 
   useEffect(() => {
@@ -517,7 +544,7 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
     const outboundText = pinnedProject ? `[指定项目: ${pinnedProject}] ${text}` : text;
     const originalConversation = activeConvIdRef.current;
     const tempId = `temp-user-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    setPendingTurn({ id: tempId, conversationId: originalConversation, detail: '已发起请求，等待 Agent 回复。' });
+    setPendingTurn({ id: tempId, conversationId: originalConversation, detail: '正在发送消息' });
     const optimisticMsg: AgentChatMessage = {
       id: tempId,
       role: 'user',
@@ -551,6 +578,7 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
           const idx = prev.findIndex((t) => t.id === task.id);
           if (idx >= 0) {
             const next = [...prev];
+            if (prev[idx].updated_at > task.updated_at) return prev;
             next[idx] = task;
             return next;
           }
@@ -948,6 +976,9 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
               messages.map((msg) => {
                 const isUser = msg.role === 'user';
                 const linkedTask = msg.task_id ? tasksMap[msg.task_id] : undefined;
+                const showsTaskActivity = !!msg.task_id && activityOwner.get(msg.task_id) === msg.id;
+                const steps = showsTaskActivity ? taskSteps[msg.task_id!] ?? [] : [];
+                const executing = showsTaskActivity && (linkedTask?.state === 'running' || linkedTask?.state === 'queued');
                 const badge = linkedTask ? taskStateBadge(linkedTask.state) : null;
                 const badgeBg =
                   badge?.tone === 'accent'
@@ -997,7 +1028,9 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
                   <View key={msg.id} style={styles.assistantTurn}>
                     {routeTag && <Text style={[styles.routePillText, { color: theme.textSecondary }]}>{routeTag}</Text>}
 
-                    {!!msg.process_summary && <TurnProcess detail={msg.process_summary} expanded={expandedProcess === msg.id}
+                    {(msg.process_summary || showsTaskActivity) && <TurnProcess
+                      detail={msg.process_summary ?? ''} steps={steps} pending={executing}
+                      fallback={showsTaskActivity ? badge?.label : undefined} expanded={expandedProcess === msg.id}
                       onToggle={() => setExpandedProcess(id => id === msg.id ? null : msg.id)} />}
                     {msg.text ? <ChatMarkdown content={msg.text} /> : null}
 
@@ -1038,11 +1071,8 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
                           numberOfLines={2}>
                           {linkedTask?.result_summary
                             ? linkedTask.result_summary
-                            : (linkedTask?.state === 'running' || linkedTask?.state === 'queued') &&
-                                latestStepMap[msg.task_id]
-                              ? `正在执行：${latestStepMap[msg.task_id]}`
-                              : linkedTask
-                                ? `项目：${linkedTask.project} · 点击查看实时步骤、追问或审批`
+                            : linkedTask
+                                ? `项目：${linkedTask.project} · 查看详情`
                                 : '点击查看任务详情'}
                         </Text>
                       </Pressable>
@@ -1563,21 +1593,28 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
   );
 }
 
-function TurnProcess({ detail, expanded, onToggle, pending = false }: {
-  detail: string; expanded: boolean; onToggle: () => void; pending?: boolean;
+function TurnProcess({ detail, steps = [], expanded, onToggle, pending = false, fallback }: {
+  detail: string; steps?: AgentTaskStep[]; expanded: boolean; onToggle: () => void; pending?: boolean; fallback?: string;
 }) {
   const theme = useTheme();
-  const label = pending ? '正在处理 · 查看过程' : '处理过程';
+  const lines = detail.split('\n').filter(Boolean);
+  const last = steps.length ? steps[steps.length - 1].text : lines[lines.length - 1];
+  const label = pending ? last || fallback || '正在发送消息' : '处理过程';
   return <View>
     <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ expanded }} aria-expanded={expanded}
       onPress={onToggle} style={styles.thinkingRow}>
       {pending && <ActivityIndicator size="small" color={theme.accent} />}
-      <Text style={[styles.thinkingText, { color: theme.textSecondary }]}>{label}</Text>
+      <Text numberOfLines={2} style={[styles.thinkingText, { flexShrink: 1, color: theme.textSecondary }]}>{label}</Text>
       <NavIcon name={expanded ? 'chevron.up' : 'chevron.down'} fallback={expanded ? '⌃' : '⌄'} size={12} color={theme.textSecondary} />
     </Pressable>
-    {expanded && <Text selectable accessibilityLiveRegion="polite" style={[styles.processDetail, { color: theme.textSecondary, borderColor: theme.border }]}>
-      {detail}
-    </Text>}
+    {expanded && <View style={[styles.processDetail, { borderColor: theme.border }]}>
+      {lines.map((line, index) => <Text key={index} selectable style={{ color: theme.textSecondary }}>{line}</Text>)}
+      {steps.map(step => <View key={step.seq} style={styles.processStep}>
+        <Text style={{ color: theme.textSecondary, fontVariant: ['tabular-nums'], fontSize: 12 }}>{formatClock(step.at)}</Text>
+        <Text selectable style={{ color: theme.text, flex: 1, lineHeight: 20 }}>{step.text}</Text>
+      </View>)}
+      {!lines.length && !steps.length && <Text style={{ color: theme.textSecondary }}>{fallback || '暂无步骤'}</Text>}
+    </View>}
   </View>;
 }
 
@@ -1693,7 +1730,8 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 17,
   },
-  processDetail: { borderLeftWidth: 2, paddingHorizontal: 12, marginVertical: 6, fontSize: 14, lineHeight: 21 },
+  processDetail: { borderLeftWidth: 2, paddingHorizontal: 12, marginVertical: 6, gap: 8 },
+  processStep: { flexDirection: 'row', alignItems: 'baseline', gap: 10 },
   thinkingRow: {
     minHeight: 44,
     flexDirection: 'row',

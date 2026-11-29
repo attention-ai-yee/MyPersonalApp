@@ -1,3 +1,5 @@
+import { NavIcon } from '@/components/nav-icon';
+import { HeaderAction, PageHeader, pageStyles } from '@/components/page-header';
 import { Image } from 'expo-image';
 import { type Href, useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useMemo, useState } from 'react';
@@ -279,11 +281,13 @@ export default function NotesScreen() {
 
   return (
     <View style={[styles.flex, { backgroundColor: theme.background }]}>
+      {!editorVisible && <PageHeader title="备忘录" onBack={() => router.navigate('/')}
+        trailing={<HeaderAction label="新建笔记" icon="square.and.pencil" fallback="✎" onPress={openCreateEditor} />} />}
       <ScrollView
         style={[styles.flex, editorVisible && styles.hidden]}
         contentContainerStyle={[
           styles.scrollContent,
-          { paddingTop: insets.top + 8, paddingBottom: bottomPad },
+          { paddingTop: Spacing.three, paddingBottom: bottomPad },
         ]}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
@@ -298,34 +302,9 @@ export default function NotesScreen() {
           />
         }>
         <View style={styles.innerColumn}>
-          <Pressable
-            onPress={() => router.push('/' as Href)}
-            hitSlop={10}
-            style={({ pressed }) => [
-              { flexDirection: 'row', alignItems: 'center', gap: 2, alignSelf: 'flex-start', opacity: pressed ? 0.6 : 1 },
-            ]}>
-            <Text style={{ color: theme.accent, fontSize: 28, lineHeight: 28, marginTop: -2 }}>‹</Text>
-            <Text style={{ color: theme.accent, fontSize: 16, fontWeight: '600' }}>对话</Text>
-          </Pressable>
-
-          {/* iOS Notes Header */}
-          <View style={styles.headerRow}>
-            <View>
-              <Text style={[styles.pageTitle, { color: theme.text }]}>备忘录</Text>
-              <Text style={[styles.pageCount, { color: theme.textSecondary }]}>
-                {notes.length} 条备忘录 · 长按条目可快速发给 Agent
-              </Text>
-            </View>
-            <Pressable
-              onPress={openCreateEditor}
-              hitSlop={8}
-              style={({ pressed }) => [
-                styles.headerComposeBtn,
-                { backgroundColor: theme.accent, opacity: pressed ? 0.8 : 1 },
-              ]}>
-              <Text style={styles.headerComposeIcon}>✎</Text>
-            </Pressable>
-          </View>
+          <Text style={[pageStyles.caption, { color: theme.textSecondary }]}>
+            {notes.length} 条备忘录 · 长按条目可快速发给 Agent
+          </Text>
 
           {/* Rounded iOS Search Bar */}
           <View
@@ -333,7 +312,7 @@ export default function NotesScreen() {
               styles.searchBar,
               { backgroundColor: theme.backgroundElement, borderColor: theme.border },
             ]}>
-            <Text style={[styles.searchIcon, { color: theme.textSecondary }]}>🔍</Text>
+            <NavIcon name="magnifyingglass" fallback="⌕" color={theme.textSecondary} />
             <TextInput
               value={searchQuery}
               onChangeText={setSearchQuery}
@@ -358,13 +337,13 @@ export default function NotesScreen() {
                   style={[
                     styles.tagChip,
                     {
-                      backgroundColor: active ? theme.accent : theme.backgroundElement,
+                      backgroundColor: active ? theme.accentSoft : theme.backgroundElement,
                     },
                   ]}>
                   <Text
                     style={[
                       styles.tagChipText,
-                      { color: active ? '#FFFFFF' : theme.textSecondary },
+                      { color: active ? theme.accent : theme.textSecondary },
                     ]}>
                     {tag}
                   </Text>
@@ -447,34 +426,7 @@ const styles = StyleSheet.create({
   innerColumn: {
     width: '100%',
     maxWidth: MaxContentWidth,
-    gap: 12,
-  },
-  headerRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: Spacing.two,
-  },
-  pageTitle: {
-    fontSize: 30,
-    fontWeight: '800',
-    letterSpacing: -0.5,
-  },
-  pageCount: {
-    fontSize: 12.5,
-    marginTop: 2,
-  },
-  headerComposeBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  headerComposeIcon: {
-    color: '#FFFFFF',
-    fontSize: 18,
-    fontWeight: '700',
+    gap: Spacing.three,
   },
   searchBar: {
     flexDirection: 'row',
@@ -484,9 +436,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 8,
     gap: 6,
-  },
-  searchIcon: {
-    fontSize: 14,
   },
   searchInput: {
     flex: 1,
@@ -520,8 +469,7 @@ const styles = StyleSheet.create({
     marginTop: 32,
   },
   emptyCard: {
-    borderRadius: 16,
-    borderWidth: StyleSheet.hairlineWidth,
+    ...pageStyles.card,
     padding: 24,
     alignItems: 'center',
     gap: 8,
@@ -545,8 +493,7 @@ const styles = StyleSheet.create({
     paddingLeft: 6,
   },
   groupedCard: {
-    borderRadius: 14,
-    borderWidth: StyleSheet.hairlineWidth,
+    ...pageStyles.card,
     overflow: 'hidden',
   },
   noteRow: {

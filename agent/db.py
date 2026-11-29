@@ -130,6 +130,7 @@ class AgentDB:
                 "ALTER TABLE conversations ADD COLUMN title TEXT NOT NULL DEFAULT '新对话'",
                 "ALTER TABLE conversations ADD COLUMN updated_at TEXT",
                 "ALTER TABLE chat_messages ADD COLUMN conversation_id TEXT",
+                "ALTER TABLE chat_messages ADD COLUMN process_summary TEXT",
                 "ALTER TABLE tasks ADD COLUMN chat_conversation_id TEXT",
             ):
                 try:
@@ -280,11 +281,13 @@ class AgentDB:
         route_action: Optional[str] = None,
         task_id: Optional[str] = None,
         conversation_id: Optional[str] = None,
+        process_summary: Optional[str] = None,
     ) -> Dict[str, Any]:
         now = utc_now()
         msg = {
             "id": f"msg_{uuid.uuid4().hex[:12]}",
             "role": role,
+            "process_summary": process_summary,
             "text": text,
             "route_action": route_action,
             "task_id": task_id,
@@ -293,8 +296,8 @@ class AgentDB:
         }
         with self._lock:
             self._conn.execute(
-                "INSERT INTO chat_messages (id, role, text, route_action, task_id, conversation_id, at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (msg["id"], msg["role"], msg["text"], msg["route_action"], msg["task_id"], msg["conversation_id"], msg["at"]),
+                "INSERT INTO chat_messages (id, role, text, route_action, task_id, conversation_id, at, process_summary) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (msg["id"], msg["role"], msg["text"], msg["route_action"], msg["task_id"], msg["conversation_id"], msg["at"], process_summary),
             )
             if conversation_id:
                 self._conn.execute(

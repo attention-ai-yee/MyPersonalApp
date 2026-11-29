@@ -37,6 +37,7 @@ export interface AgentChatMessage {
   role: 'user' | 'agent' | string;
   text: string;
   route_action?: string | null;
+  process_summary?: string | null;
   task_id?: string | null;
   conversation_id?: string | null;
   at: string;
@@ -179,7 +180,8 @@ export async function listAgentChat(
 export async function sendAgentChat(
   cfg: Pick<BridgeConfig, 'url' | 'token'>,
   text: string,
-  conversationId?: string | null
+  conversationId?: string | null,
+  requestId?: string
 ): Promise<{
   ok: boolean;
   conversation_id?: string;
@@ -191,7 +193,7 @@ export async function sendAgentChat(
     cfg.url,
     '/api/chat',
     cfg.token,
-    { method: 'POST', body: JSON.stringify({ text, conversation_id: conversationId ?? undefined }) },
+    { method: 'POST', body: JSON.stringify({ text, conversation_id: conversationId ?? undefined, request_id: requestId }) },
     CHAT_TIMEOUT_MS
   );
 }
@@ -363,12 +365,17 @@ export function connectAgentWebSocket(
 
   let ws: WebSocket | null = null;
   let closedByCaller = false;
+  let opened = false;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
   const connect = () => {
     if (closedByCaller) return;
     try {
       ws = new WebSocket(wsUrl);
+      ws.onopen = () => {
+        if (opened) onEvent('socket.reopened', {});
+        opened = true;
+      };
       ws.onmessage = (ev) => {
         try {
           const data = JSON.parse(String(ev.data || '{}'));
