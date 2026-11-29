@@ -228,9 +228,12 @@ export function AppleNoteEditor({
     };
   }, []);
 
+  const [webActions, setWebActions] = useState<{ text: string; onPress?: () => void }[]>([]);
+
   // Initialize editor state when opened
   useEffect(() => {
     if (!visible) return;
+    setWebActions([]);
     latestNoteRef.current = note;
     setCurrentNoteId(note?.id ?? null);
     setTitle(note?.title ?? '');
@@ -581,7 +584,6 @@ export function AppleNoteEditor({
       buttons.push({
         text: '✦ 发给个人 Agent 执行',
         onPress: () => {
-          onClose();
           onSendToAgent(saved);
         },
       });
@@ -614,7 +616,8 @@ export function AppleNoteEditor({
     }
     buttons.push({ text: '取消', style: 'cancel' });
 
-    Alert.alert(title.trim() || '备忘录操作', undefined, buttons);
+    if (Platform.OS === 'web') setWebActions(buttons);
+    else Alert.alert(title.trim() || '备忘录操作', undefined, buttons);
   };
 
   if (!visible) return null;
@@ -636,6 +639,12 @@ export function AppleNoteEditor({
         </>} />
 
       {/* Full-screen borderless writing canvas */}
+      {Platform.OS === 'web' && webActions.length > 0 && <View style={{ paddingHorizontal: 16, backgroundColor: theme.backgroundElement }}>
+        {webActions.map(action => <Pressable accessibilityRole="button" key={action.text}
+          onPress={() => { setWebActions([]); action.onPress?.(); }} style={{ minHeight: 44, justifyContent: 'center' }}>
+          <Text style={{ color: theme.accent }}>{action.text}</Text>
+        </Pressable>)}
+      </View>}
       <ScrollView
         ref={scrollRef}
         style={styles.canvas}

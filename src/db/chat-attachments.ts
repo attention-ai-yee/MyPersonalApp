@@ -1,0 +1,51 @@
+import { Platform } from 'react-native';
+import type { BridgeConfig } from './bridge-client';
+
+export type AttachmentKind = 'photo' | 'file';
+export type DraftFile = { name: string; type: string; uri?: string; file?: File; uploadedId?: string };
+
+export async function pickChatFiles(kind: AttachmentKind): Promise<DraftFile[]> {
+  if (Platform.OS === 'web') {
+    return new Promise(resolve => {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.multiple = true;
+      if (kind === 'photo') input.accept = 'image/*';
+      input.onchange = () => resolve(Array.from(input.files ?? [], file => ({ name: file.name, type: file.type, file })));
+      input.oncancel = () => resolve([]);
+      input.click();
+    });
+  }
+  if (kind === 'photo') {
+    const picker = require('expo-image-picker') as typeof import('expo-image-picker');
+    const result = await picker.launchImageLibraryAsync({ mediaTypes: ['images'], allowsMultipleSelection: true, quality: 1 });
+    return (result.assets ?? []).map(a => ({
+      uri: a.uri, name: a.fileName || a.uri.split('/').pop() || '照片.jpg', type: a.mimeType || 'image/jpeg',
+    }));
+  }
+  const fs = require('expo-file-system') as typeof import('expo-file-system');
+  const result = await fs.File.pickFileAsync({ multipleFiles: true });
+  return (result.result ?? []).map(f => ({ uri: f.uri, name: f.name, type: f.type || 'application/octet-stream' }));
+}
+
+export async function uploadChatFile(cfg: BridgeConfig, file: DraftFile): Promise<string> {
+  if (file.uploadedId) return file.uploadedId;
+  const form = new FormData();
+  if (file.file) form.append('file', file.file, file.name);
+  else form.append('file', { uri: file.uri, name: file.name, type: file.type } as unknown as Blob);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 120000);
+  try {
+    const response = await fetch(cfg.url.replace(/\/+$/, '') + '/api/files', {
+      method: 'POST', headers: { Authorization: 'Bearer ' + cfg.token, 'ngrok-skip-browser-warning': 'true' },
+      body: form, signal: controller.signal,
+    });
+    if (!response.ok) throw new Error('附件上传失败：' + file.name + '（HTTP ' + response.status + '）');
+    const result = await response.json();
+    if (!result.file?.id) throw new Error('Agent 未确认收到附件：' + file.name);
+    file.uploadedId = result.file.id;
+    return result.file.id;
+  } finally {
+    clearTimeout(timer);
+  }
+}

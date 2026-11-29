@@ -17,9 +17,12 @@ export interface OtaSnapshot {
 }
 
 export interface OtaCheckOutcome {
-  status: 'updated' | 'up-to-date' | 'unavailable' | 'error';
+  status: 'updated' | 'restart-required' | 'up-to-date' | 'unavailable' | 'error';
   message: string;
 }
+
+// A cold launch starts a new JS process and reads the actual running update from Expo.
+let pendingRestart: { url: string; token: string; outcome: OtaCheckOutcome } | null = null;
 
 export function getOtaSnapshot(): OtaSnapshot {
   const manifest = Updates.manifest as { metadata?: { note?: unknown } } | null | undefined;
@@ -52,7 +55,7 @@ export function formatOtaVersionLabel(snap: OtaSnapshot = getOtaSnapshot()): str
       return `${base} · OTA ${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}${shortId}`;
     }
   }
-  return `${base} · OTA ${(snap.updateId ?? '-').slice(0, 8)}`;
+  return snap.updateId ? `${base} · OTA ${snap.updateId.slice(0, 8)}` : `${base} · 更新标识未知`;
 }
 
 export function buildOtaManifestUrl(bridgeUrl: string): string {
@@ -76,9 +79,8 @@ export function syncOtaEndpointFromBridge(cfg: Pick<BridgeConfig, 'url' | 'token
       'expo-channel-name': 'production',
       'x-app-build-number': buildNumber,
     };
-    if (Updates.createdAt) {
-      requestHeaders['x-current-update-created-at'] = Updates.createdAt.toISOString();
-    }
+    // iOS uses these headers to select cached updates. Compare dates below without
+    // changing the identity of the update source on every successful launch.
     Updates.setUpdateURLAndRequestHeadersOverride({
       updateUrl: manifestUrl,
       requestHeaders,
@@ -107,10 +109,12 @@ export async function checkAndApplyOtaUpdate(
 
   try {
     syncOtaEndpointFromBridge(cfg);
+    const pending = pendingRestart?.url === cfg.url && pendingRestart.token === cfg.token
+      ? pendingRestart.outcome : null;
     onProgress?.('正在向 Bridge 检查热更新…');
     const check = await Updates.checkForUpdateAsync();
     if (!check.isAvailable) {
-      return { status: 'up-to-date', message: '当前已是最新热更新版本。' };
+      return pending ?? { status: 'up-to-date', message: '当前已是最新热更新版本。' };
     }
     if (
       Updates.createdAt &&
@@ -120,7 +124,7 @@ export async function checkAndApplyOtaUpdate(
     ) {
       const remoteMs = new Date(String(check.manifest.createdAt)).getTime();
       if (!Number.isNaN(remoteMs) && remoteMs <= Updates.createdAt.getTime()) {
-        return {
+        return pending ?? {
           status: 'up-to-date',
           message: '服务端热更新包不新于当前版本，已阻止降级。',
         };
@@ -130,11 +134,22 @@ export async function checkAndApplyOtaUpdate(
     onProgress?.('发现新版本，正在下载 JS 包…');
     const fetched = await Updates.fetchUpdateAsync();
     if (!fetched.isNew) {
-      return { status: 'up-to-date', message: '当前已是最新热更新版本。' };
+      return pending ?? { status: 'up-to-date', message: '当前已是最新热更新版本。' };
     }
 
     onProgress?.('下载完成，正在热重启生效…');
-    await Updates.reloadAsync();
+    try {
+      await Updates.reloadAsync();
+    } catch {
+      const id = fetched.manifest.id?.slice(0, 8);
+      const outcome: OtaCheckOutcome = {
+        status: 'restart-required',
+        message: `更新${id ? `（${id}）` : ''}已下载，自动重启失败。请在多任务界面上划关闭 App，再从桌面打开。`,
+      };
+      pendingRestart = { url: cfg.url, token: cfg.token, outcome };
+      return outcome;
+    }
+    pendingRestart = null;
     return { status: 'updated', message: '热更新已应用。' };
   } catch (err) {
     return {

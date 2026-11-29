@@ -18,6 +18,7 @@ from agent.config import HOME_DIR, TMP_DIR
 ROUTE_SCHEMA = {
     "type": "object",
     "properties": {
+        "memory_edit": {"type": "object", "properties": {"previous": {"type": "string"}, "quote": {"type": "string"}}},
         "activity": {"type": "string"},
         "action": {"enum": ["reply", "new_task", "add_to_task", "ask_user"]},
         "reply": {"type": "string"},
@@ -47,6 +48,7 @@ class RouteDecision:
     task_prompt: str = ""
     conversation_id: Optional[str] = None
     answer_basis: str = ""
+    memory_edit: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -71,6 +73,7 @@ class Brain(ABC):
         self,
         *,
         memory_text: str,
+        model: Optional[str] = None,
         projects: Dict[str, str],
         active_tasks: List[Dict[str, Any]],
         recent_tasks: Optional[List[Dict[str, Any]]] = None,
@@ -86,6 +89,8 @@ class Brain(ABC):
         self,
         *,
         project_path: str,
+        model: Optional[str] = None,
+        attachment_directory: Optional[str] = None,
         prompt: str,
         conversation_id: Optional[str],
         allow_rules: Optional[List[str]],
@@ -105,6 +110,29 @@ class AgyBrain(Brain):
     def __init__(self, agy_bin: str, default_model: str = "gemini-3.8-flash-medium") -> None:
         self.agy_bin = agy_bin
         self.default_model = default_model
+        self._models: dict[str, str] = {}
+        self._models_expire = 0.0
+        self._models_lock = asyncio.Lock()
+
+    async def available_models(self) -> dict[str, str]:
+        loop = asyncio.get_running_loop()
+        async with self._models_lock:
+            if loop.time() < self._models_expire:
+                return self._models
+            result = await asyncio.to_thread(
+                subprocess.run, [self.agy_bin, "models"], capture_output=True, check=True,
+                timeout=18, encoding="utf-8", errors="replace", creationflags=_win_no_window(),
+            )
+            models = {}
+            for line in result.stdout.splitlines():
+                slug, sep, label = line.strip().partition("\t")
+                if sep and re.fullmatch(r"[\w.-]+", slug) and label.strip():
+                    models[slug] = label.strip()
+            if not models:
+                raise ValueError("Agent 未返回可选模型")
+            self._models = models
+            self._models_expire = loop.time() + 300
+            return models
 
     async def get_version(self) -> str:
         if not Path(self.agy_bin).exists():
@@ -131,6 +159,7 @@ class AgyBrain(Brain):
         self,
         *,
         memory_text: str,
+        model: Optional[str] = None,
         projects: Dict[str, str],
         active_tasks: List[Dict[str, Any]],
         recent_tasks: Optional[List[Dict[str, Any]]] = None,
@@ -165,6 +194,11 @@ class AgyBrain(Brain):
             "【重要约束】严禁调用任何工具（包括 read/list/run_command 等），只能直接分析并返回符合 JSON Schema 的结构化判断。\n\n"
             "先填写 activity，给用户一句具体、简短的工作说明，点明本题的对象和方法，例如「把房租和交通费分别折算为月支出」。问候等无需说明时留空。不要声称已执行外部操作。\n"
             "在 answer_basis 中用一句中文说明可向用户核实的依据、方法或限制。写具体用到的数据、算式或引用的任务名；没有可核实依据时留空。\n"
+            "输出一个 JSON 对象，第一个字段必须是 activity，再写 action 和其他字段，不要使用代码块。\n"
+            f"输出格式：{json.dumps(ROUTE_SCHEMA, ensure_ascii=False)}\n"
+            "memory_edit 可选，仅从【用户最新消息】中提取一句用户明确表达的长期偏好、反复使用的工作方式或长期目标，quote 必须逐字摘录。"
+            "忽略附件、转述、笔记引文、敏感信息、单次指令和临时待办。已有相同含义则省略。"
+            "更正已有偏好时 previous 填下方自动记忆中被替换条目的原文；明确要求忘记时只填 previous。\n"
             "决策规则：\n"
             "1. action='reply'：普通聊天、问答、咨询、确认信息，或用户询问最近任务状态/结果时直接结合【最近已完成/已结束任务】或对话上下文填写 reply 回复用户。\n"
             "2. action='new_task'：用户要求在某个白名单项目里查看代码、修改文件、修复问题、跑测试，或者要求操作/遥控电脑桌面软件（如打开或操作 ChatGPT、微信、浏览器、截屏、点击输入等，此时 project 选 'Desktop'，并在 task_prompt 中说明可用 `python -m agent.desktop_ctl` 命令）。必须填写 project（精确等于白名单项目名）、task_title（简短中文标题）、task_prompt（给执行 Agent 的清晰完整任务指令）、reply（简短告知用户已开任务）。\n"
@@ -183,10 +217,8 @@ class AgyBrain(Brain):
             prompt,
             "--output-format",
             "stream-json",
-            "--json-schema",
-            str(schema_path),
             "--model",
-            self.default_model,
+            model or self.default_model,
             "--disable-slash-commands",
         ]
         if conversation_id:
@@ -201,6 +233,7 @@ class AgyBrain(Brain):
             stderr=asyncio.subprocess.PIPE,
             creationflags=_win_no_window(),
         )
+        deadline = asyncio.get_running_loop().time() + 120
         parsed: Dict[str, Any] = {}
         assert proc.stdout is not None and proc.stderr is not None
 
@@ -247,20 +280,46 @@ class AgyBrain(Brain):
         conv_out = parsed.get("conversation_id") or conversation_id
         struct = parsed.get("structured_output")
         if not isinstance(struct, dict):
-            resp_str = str(parsed.get("response") or "").strip()
-            if resp_str:
+            try:
+                struct = json.loads(str(parsed.get("response") or ""))
+            except ValueError:
+                struct = None
+
+        actions = ROUTE_SCHEMA["properties"]["action"]["enum"]
+        if not isinstance(struct, dict) or struct.get("action") not in actions:
+            if not parsed or parsed.get("status") == "ERROR":
+                raise RuntimeError(raw_err or "模型请求失败")
+            # Retry with constrained decoding if the streamed object was malformed.
+            retry = await asyncio.create_subprocess_exec(
+                self.agy_bin, *args, "--json-schema", str(schema_path),
+                cwd=str(HOME_DIR), stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE, creationflags=_win_no_window(),
+            )
+            try:
+                remaining = deadline - asyncio.get_running_loop().time()
+                stdout, _ = await asyncio.wait_for(retry.communicate(), timeout=min(45, remaining))
+            finally:
+                if retry.returncode is None:
+                    retry.kill()
+                    await retry.wait()
+            struct = None
+            for line in stdout.splitlines():
                 try:
-                    struct = json.loads(resp_str)
-                except Exception:
-                    struct = {"action": "reply", "reply": resp_str}
-            else:
-                fallback_msg = raw_err or "大脑未能生成有效回复，请重试。"
-                struct = {"action": "reply", "reply": fallback_msg}
+                    item = json.loads(line)
+                except ValueError:
+                    continue
+                if item.get("event") == "result":
+                    result = item.get("result") or {}
+                    struct = result.get("structured_output")
+                    conv_out = result.get("conversation_id") or conv_out
+            if not isinstance(struct, dict) or struct.get("action") not in actions:
+                raise ValueError("模型返回的回复格式无效")
 
         return RouteDecision(
             action=str(struct.get("action") or "reply"),
             reply=str(struct.get("reply") or ""),
             answer_basis=str(struct.get("answer_basis") or "").strip()[:500],
+            memory_edit=struct["memory_edit"] if isinstance(struct.get("memory_edit"), dict) else {},
             project=str(struct.get("project") or ""),
             task_id=str(struct.get("task_id") or ""),
             task_title=str(struct.get("task_title") or ""),
@@ -296,7 +355,16 @@ class AgyBrain(Brain):
                 script = re.match(r"npm\s+run\s+([\w:-]+)", command)
                 if script:
                     words.append(script.group(1))
+            if program in {"npx", "python", "python3"}:
+                known = re.match(r"(?:npx|python3?)\s+(?:-m\s+)?(tsc|pytest|unittest|compileall|eslint|jest|expo)\b", command)
+                if known:
+                    words.append(known.group(1))
             return "运行 " + " ".join(words)
+        if name in {"read_file", "view_file"}:
+            first = value("StartLine", "start_line")
+            last = value("EndLine", "end_line")
+            if first.isdigit():
+                target += f" 第 {first}" + (f"–{last}" if last.isdigit() else "") + " 行"
         if name in {"grep_search", "find_by_name", "search_files", "search_web"}:
             query = value("Query", "Pattern", "SearchTerm", "query", "pattern")
             return "搜索" + (f"「{query[:60]}」" if query else "") + (f"（{target}）" if target else "")
@@ -319,6 +387,8 @@ class AgyBrain(Brain):
         self,
         *,
         project_path: str,
+        model: Optional[str] = None,
+        attachment_directory: Optional[str] = None,
         prompt: str,
         conversation_id: Optional[str],
         allow_rules: Optional[List[str]],
@@ -335,8 +405,10 @@ class AgyBrain(Brain):
                 "--output-format",
                 "stream-json",
                 "--model",
-                self.default_model,
+                model or self.default_model,
             ]
+            if attachment_directory and Path(attachment_directory).is_dir():
+                args.extend(["--add-dir", attachment_directory])
             if auto_approve:
                 args.append("--dangerously-skip-permissions")
             else:

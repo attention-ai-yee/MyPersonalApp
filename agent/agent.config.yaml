@@ -1,3 +1,4 @@
+user_name: Ian
 projects:
   MyPersonalApp: G:\workbench\MyPersonalApp
   Desktop: G:\workbench\MyPersonalApp
@@ -18,7 +19,7 @@ projects:
   TokyoWorld: G:\workbench\TokyoWorld
   Workshop-Publish-2026-11-03: G:\workbench\Workshop-Publish-2026-11-03
 concurrency: 2
-default_model: gemini-3.8-flash-medium
+default_model: gemini-4-hydrogen-medium
 max_main_turns: 30
 auto_approve: true
 agy_bin: C:\Users\Administrator\AppData\Local\agy\bin\agy.exe

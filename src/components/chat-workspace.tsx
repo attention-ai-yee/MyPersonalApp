@@ -26,9 +26,13 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { AttachmentChip, ChatToolsMenu, shortModelLabel, type ChatPanel } from '@/components/chat-tools-menu';
+import { AttachmentPreview, SentAttachments } from '@/components/sent-attachments';
+import { pickChatFiles, uploadChatFile, type AttachmentKind, type DraftFile } from '@/db/chat-attachments';
 import { ChatMarkdown } from '@/components/chat-markdown';
 import { Fonts, MaxContentWidth, Spacing } from '@/constants/theme';
 import {
+  DEFAULT_USER_NAME,
   cancelAgentTask,
   connectAgentWebSocket,
   deleteAgentConversation,
@@ -43,6 +47,7 @@ import {
   startNewAgentChat,
   type AgentApproval,
   type AgentChatMessage,
+  type ChatAttachment,
   type AgentConversation,
   type AgentStatus,
   type AgentTask,
@@ -66,12 +71,13 @@ const QUICK_PROMPTS = [
   ['总结今天', '帮我总结今天的开发进展'],
 ] as const;
 
-function formatClock(iso?: string | null): string {
+function formatClock(iso?: string | null, withSeconds = false): string {
   if (!iso) return '';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
   const pad = (n: number) => String(n).padStart(2, '0');
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return withSeconds ? `${time}:${pad(d.getSeconds())}` : time;
 }
 
 function taskStateBadge(state?: string) {
@@ -131,7 +137,19 @@ function routeLabel(route?: string | null): string | null {
   }
 }
 
-const ChatPageContext = createContext<{ content: ReactNode; onFocus: () => void } | null>(null);
+const ChatPageContext = createContext<{ content: ReactNode; onFocus: () => void; sendNote: (text: string) => boolean; openTaskChat: (id: string, sent?: boolean) => void } | null>(null);
+
+export function useOpenTaskChat() {
+  const page = useContext(ChatPageContext);
+  if (!page) throw new Error('Workbench requires ChatWorkspace');
+  return page.openTaskChat;
+}
+
+export function useSendNoteToChat() {
+  const page = useContext(ChatPageContext);
+  if (!page) throw new Error('Notes requires ChatWorkspace');
+  return page.sendNote;
+}
 
 export function ChatPage() {
   const page = useContext(ChatPageContext);
@@ -161,6 +179,15 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
   const [connError, setConnError] = useState<string | null>(null);
   const [status, setStatus] = useState<AgentStatus | null>(null);
 
+  const syncGeneration = useRef(0);
+  const noteRequest = useRef<string | null>(null);
+  const [receipt, setReceipt] = useState(0);
+  const showReceipt = useCallback(() => setReceipt(n => n + 1), []);
+  useEffect(() => {
+    if (!receipt) return;
+    const timer = setTimeout(() => setReceipt(0), 2500);
+    return () => clearTimeout(timer);
+  }, [receipt]);
   const [messages, setMessages] = useState<AgentChatMessage[]>([]);
   const [conversations, setConversations] = useState<AgentConversation[]>([]);
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
@@ -168,9 +195,18 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
   const [refreshing, setRefreshing] = useState(false);
 
   const [draftPrompt, setDraftPrompt] = useState('');
+  const [chatPanel, setChatPanel] = useState<ChatPanel>(null);
+  const [preview, setPreview] = useState<ChatAttachment | null>(null);
+  const closePreview = useCallback(() => setPreview(null), []);
+  useEffect(() => { setPreview(null); setChatPanel(null); }, [pathname, activeConvId, config.url, config.token]);
+  const [fileDraft, setFileDraft] = useState<{ owner: string; items: DraftFile[] } | null>(null);
+  const [fileError, setFileError] = useState<{ owner: string; text: string } | null>(null);
+  const draftOwner = JSON.stringify([config.url, config.token, activeConvId]);
+  const draftFiles = fileDraft?.owner === draftOwner ? fileDraft.items : [];
   const [pendingTurn, setPendingTurn] = useState<{ id: string; conversationId: string | null; detail: string } | null>(null);
   const [expandedProcess, setExpandedProcess] = useState<string | null>(null);
   const sending = pendingTurn !== null;
+  const sendInFlight = useRef(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [pinnedProject, setPinnedProject] = useState<string | null>(null);
   const [projectPickerVisible, setProjectPickerVisible] = useState(false);
@@ -248,6 +284,7 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
   }, [activityOwner, config, expandedProcess, refreshTaskDetail, tasksMap]);
 
   const syncAll = useCallback(async (cfg: BridgeConfig, silent = false, convOverride?: string | null) => {
+    const generation = ++syncGeneration.current;
     if (!cfg.url || !cfg.token) {
       setConnState('unconfigured');
       setStatus(null);
@@ -268,18 +305,25 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
         listAgentConversations(cfg),
         listAgentTasks(cfg),
       ]);
+      if (generation !== syncGeneration.current) return true;
       const currentTarget =
         convOverride !== undefined
           ? convOverride
-          : activeConvIdRef.current && nextConvs.some((c) => c.id === activeConvIdRef.current)
+          : activeConvIdRef.current && (activeConvIdRef.current.startsWith('main_wb_') || nextConvs.some((c) => c.id === activeConvIdRef.current))
             ? activeConvIdRef.current
             : nextConvs[0]?.id ?? null;
       activeConvIdRef.current = currentTarget;
       setActiveConvId(currentTarget);
       const nextChat = await listAgentChat(cfg, 80, currentTarget);
+      if (generation !== syncGeneration.current || activeConvIdRef.current !== currentTarget) return true;
       setStatus(nextStatus);
       setConversations(nextConvs);
-      setMessages(nextChat);
+      setMessages(prev => {
+        const latest = nextChat[nextChat.length - 1]?.at ?? '';
+        const newer = prev.filter(m => m.conversation_id === currentTarget && m.at >= latest
+          && !nextChat.some(row => row.id === m.id || (m.id.startsWith('temp-user-') && row.role === 'user' && row.text === m.text)));
+        return [...nextChat, ...newer];
+      });
       setTasks(nextTasks);
       setConnState('online');
       setConnError(null);
@@ -310,6 +354,10 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
         } else if (event === 'chat' || event === 'chat.message') {
           const msg = (data.message ?? data) as AgentChatMessage;
           if (msg?.id && msg?.text !== undefined) {
+            if (msg.role === 'user' && noteRequest.current && data.request_id === noteRequest.current) {
+              noteRequest.current = null;
+              showReceipt();
+            }
             if (
               !msg.conversation_id ||
               !activeConvIdRef.current ||
@@ -388,7 +436,7 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
         }
       });
     },
-    [mergeSteps, refreshTaskDetail, scrollToBottom, syncAll],
+    [mergeSteps, refreshTaskDetail, scrollToBottom, showReceipt, syncAll],
   );
 
   useEffect(() => {
@@ -424,6 +472,7 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
   }, [bindWebSocket, scrollToBottom, syncAll]);
 
   const onChatFocus = useCallback(() => {
+    if (sendInFlight.current && !activeConvIdRef.current?.startsWith('main_wb_')) return;
     if (config.url && config.token) {
       void syncAll(config, true);
     } else {
@@ -532,30 +581,56 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
     ]);
   };
 
-  const handleSend = async (overrideText?: string) => {
-    const text = (overrideText ?? draftPrompt).trim();
-    if (!text || sending) return;
+  const pickAttachments = async (kind: AttachmentKind) => {
+    setFileError(null);
+    try {
+      const items = await pickChatFiles(kind);
+      if (items.length) setFileDraft(prev => ({
+        owner: draftOwner, items: [...(prev?.owner === draftOwner ? prev.items : []), ...items],
+      }));
+    } catch (err) {
+      setFileError({ owner: draftOwner, text: err instanceof Error ? err.message : '选择附件失败，请重试' });
+    }
+  };
+
+  const handleSend = async (overrideText?: string, fromNote = false) => {
+    const files = overrideText === undefined ? draftFiles : [];
+    const originalText = (overrideText ?? draftPrompt).trim();
+    const text = originalText || (files.length ? '请查看附件。' : '');
+    if (!text || sendInFlight.current) return;
     if (!config.url || !config.token || connState !== 'online') {
       openPairingModal();
       return;
     }
 
+    sendInFlight.current = true;
+    setFileError(null);
     if (!overrideText) setDraftPrompt('');
     const outboundText = pinnedProject ? `[指定项目: ${pinnedProject}] ${text}` : text;
     const originalConversation = activeConvIdRef.current;
     const tempId = `temp-user-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    setPendingTurn({ id: tempId, conversationId: originalConversation, detail: '正在发送消息' });
+    if (fromNote) noteRequest.current = tempId;
+    setPendingTurn({ id: tempId, conversationId: originalConversation, detail: files.length ? '正在上传附件' : '正在发送消息' });
     const optimisticMsg: AgentChatMessage = {
       id: tempId,
       role: 'user',
-      text: outboundText,
+      conversation_id: originalConversation,
+      text: [outboundText, ...files.map(f => '📎 ' + f.name)].join('\n'),
+      attachments: files.map((f, i) => ({ id: tempId + '-' + i, filename: f.name, content_type: f.type,
+        localUri: f.uri, localFile: f.file })),
       at: new Date().toISOString(),
     };
     setMessages((prev) => [...prev, optimisticMsg]);
     scrollToBottom(true);
 
     try {
-      const res = await sendAgentChat(config, outboundText, originalConversation, tempId);
+      const ids: string[] = [];
+      for (const file of files) ids.push(await uploadChatFile(config, file));
+      const res = await sendAgentChat(config, outboundText, originalConversation, tempId, ids.length ? ids : undefined,
+        ids.length ? pinnedProject : undefined);
+      if (files.length) setFileDraft(prev => prev?.owner === draftOwner
+        ? { ...prev, items: prev.items.filter(f => !files.includes(f)) } : prev);
+      if (noteRequest.current === tempId) { noteRequest.current = null; showReceipt(); }
       if (activeConvIdRef.current !== originalConversation && activeConvIdRef.current !== res.conversation_id) return;
       setExpandedProcess(id => id === tempId ? res.agent_message.id : id);
       if (res.conversation_id && res.conversation_id !== activeConvIdRef.current) {
@@ -591,11 +666,43 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
       scrollToBottom(true);
     } catch (e) {
       setMessages((prev) => prev.filter((m) => m.id !== tempId));
-      if (!overrideText && activeConvIdRef.current === originalConversation) setDraftPrompt(text);
-      Alert.alert('发送失败', e instanceof Error ? e.message : '请检查网络或 Agent 服务状态');
+      if (!overrideText && activeConvIdRef.current === originalConversation) setDraftPrompt(originalText);
+      const reason = e instanceof Error ? e.message : '请检查网络或 Agent 服务状态';
+      if (files.length) setFileError({ owner: draftOwner, text: '发送失败：' + reason });
+      else Alert.alert('发送失败', reason);
     } finally {
+      if (noteRequest.current === tempId) noteRequest.current = null;
+      sendInFlight.current = false;
       setPendingTurn(null);
     }
+  };
+
+  const openTaskChat = (conversationId: string, sent = false) => {
+    if (activeConvIdRef.current !== conversationId) {
+      ++syncGeneration.current;
+      setMessages([]);
+      setDraftPrompt('');
+      setPinnedProject(null);
+    }
+    activeConvIdRef.current = conversationId;
+    setActiveConvId(conversationId);
+    setExpandedProcess(conversationId);
+    router.navigate('/');
+    if (sent) showReceipt();
+  };
+
+  const sendNote = (text: string) => {
+    if (sendInFlight.current) {
+      Alert.alert('当前对话正在处理上一条消息', '等这条回复结束后即可发送笔记。');
+      return false;
+    }
+    if (connState !== 'online' || !config.token || !config.url) {
+      Alert.alert('暂时无法发送笔记', '请先在对话页连接个人 Agent。');
+      return false;
+    }
+    void handleSend(text, true);
+    router.navigate('/');
+    return true;
   };
 
   const handleCopyMessage = async (msg: AgentChatMessage) => {
@@ -704,6 +811,7 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
     setDrawerVisible(false);
     try {
       const nextMsgs = await listAgentChat(config, 80, conv.id);
+      if (activeConvIdRef.current !== conv.id) return;
       setMessages(nextMsgs);
       scrollToBottom(false);
     } catch (e) {
@@ -868,7 +976,7 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
 
   const connectionLabel = connState === 'online' ? (status?.paused ? '已暂停' : '已连接')
     : connState === 'connecting' ? '连接中' : connState === 'error' ? '连接异常' : '未配对';
-  const canSend = Boolean(draftPrompt.trim()) && !sending;
+  const canSend = (Boolean(draftPrompt.trim()) || draftFiles.length > 0) && !sending;
   const pendingApprovalsCount = status?.pending_approvals ?? 0;
 
   const chatPage = (
@@ -876,15 +984,15 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
       style={[styles.flex, { backgroundColor: canvasBg }]}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <View style={styles.flex}>
-        <PageHeader title="个人 Agent" subtitle={connectionLabel}
-          onTitlePress={() => connState === 'online' ? setProjectPickerVisible(true) : openPairingModal()}
+        <PageHeader title={connState === 'online' && status?.default_model ? shortModelLabel(status.default_model) : '个人 Agent'} subtitle={connectionLabel}
+          onTitlePress={() => connState === 'online' && status?.default_model ? setChatPanel('models') : openPairingModal()}
           leading={<HeaderAction label="打开侧栏" icon="sidebar.left" fallback="☰" onPress={openDrawer} />}
           trailing={<HeaderAction label="新对话" icon="square.and.pencil" fallback="✎" onPress={() => void handleNewChat()} />} />
 
         {/* Pending Approvals Quick Banner */}
         {pendingApprovalsCount > 0 && connState === 'online' ? (
           <Pressable
-            onPress={() => router.push('/workbench' as Href)}
+            onPress={() => router.push('/agent-activity' as Href)}
             style={[styles.alertBanner, { backgroundColor: theme.warningSoft }]}>
             <Text style={[styles.alertBannerText, { color: theme.warning }]}>
               {pendingApprovalsCount} 项操作待审批　›
@@ -1003,18 +1111,23 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
                 const routeTag = routeLabel(msg.route_action);
 
                 if (isUser) {
+                  const attachments = msg.attachments ?? [];
+                  const suffix = '\n' + attachments.map(f => '📎 ' + f.filename).join('\n');
+                  const caption = attachments.length && msg.text.endsWith(suffix) ? msg.text.slice(0, -suffix.length) : msg.text;
                   return (
                     <View key={msg.id} style={styles.userRow}>
-                      <Pressable
+                      <Text style={{ fontSize: 12, marginBottom: 3, color: theme.textSecondary }}>{status?.user_name || DEFAULT_USER_NAME}</Text>
+                      {attachments.length > 0 && <SentAttachments cfg={config} files={attachments} onOpen={setPreview} />}
+                      {!!caption && <Pressable
                         onLongPress={() => void handleCopyMessage(msg)}
                         style={({ pressed }) => [
                           styles.userBubble,
                           { backgroundColor: userBubbleBg, opacity: pressed ? 0.85 : 1 },
                         ]}>
                         <Text selectable style={[styles.userText, { color: theme.text }]}>
-                          {msg.text}
+                          {caption}
                         </Text>
-                      </Pressable>
+                      </Pressable>}
                       {copiedId === msg.id ? (
                         <Text style={[styles.copyActionText, { color: theme.success, marginTop: 2 }]}>
                           已复制
@@ -1030,8 +1143,8 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
 
                     {(msg.process_summary || showsTaskActivity) && <TurnProcess
                       detail={msg.process_summary ?? ''} steps={steps} pending={executing}
-                      fallback={showsTaskActivity ? badge?.label : undefined} expanded={expandedProcess === msg.id}
-                      onToggle={() => setExpandedProcess(id => id === msg.id ? null : msg.id)} />}
+                      fallback={showsTaskActivity ? badge?.label : undefined} expanded={expandedProcess === msg.id || (showsTaskActivity && expandedProcess === activeConvId && !!activeConvId)}
+                      onToggle={() => setExpandedProcess(id => id === msg.id || (showsTaskActivity && id === activeConvId) ? null : msg.id)} />}
                     {msg.text ? <ChatMarkdown content={msg.text} /> : null}
 
                     {/* Linked Task Status Card */}
@@ -1116,22 +1229,26 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
         </ScrollView>
 
         <View style={{ paddingBottom: composerBottomPadding }}>
+          {fileError?.owner === draftOwner && <Text accessibilityLiveRegion="polite" style={{ paddingHorizontal: 12, color: theme.danger }}>{fileError.text}</Text>}
+          {draftFiles.length > 0 && <ScrollView horizontal keyboardShouldPersistTaps="handled"
+            contentContainerStyle={{ paddingHorizontal: 12, gap: 8 }}>
+            {draftFiles.map((f, i) => <AttachmentChip key={i + f.name} file={f} disabled={sending}
+              onRemove={() => setFileDraft({ owner: draftOwner, items: draftFiles.filter((_, index) => index !== i) })} />)}
+          </ScrollView>}
           {pinnedProject && <Pressable accessibilityRole="button" accessibilityLabel="更改目标工作区"
             style={styles.projectTag} onPress={() => setProjectPickerVisible(true)}>
             <NavIcon name="folder" fallback="▱" size={13} color={theme.textSecondary} />
             <Text numberOfLines={1} style={{ color: theme.textSecondary, flexShrink: 1 }}>{pinnedProject}</Text>
           </Pressable>}
           <View style={styles.composerRow}>
-            <Pressable accessibilityRole="button" accessibilityLabel="选择项目工作区"
-              onPress={() => { Keyboard.dismiss(); setProjectPickerVisible(true); }}
-              style={[styles.addButton, { backgroundColor: userBubbleBg }]}>
-              <NavIcon name="plus" fallback="＋" size={20} color={theme.text} />
-            </Pressable>
+            {connState === 'online' && status?.default_model && <ChatToolsMenu key={config.url}
+              config={config} current={status.default_model} panel={chatPanel} setPanel={setChatPanel}
+              onSaved={setStatus} onPick={kind => void pickAttachments(kind)} />}
             <View style={[styles.composerPill, { backgroundColor: surfaceBg, borderColor: surfaceBorder, borderWidth: StyleSheet.hairlineWidth }]}>
               <TextInput value={draftPrompt} onChangeText={setDraftPrompt} accessibilityLabel="输入消息"
-                placeholder="发送消息" placeholderTextColor={theme.textSecondary} multiline editable={!sending}
+                placeholder={activeConvId?.startsWith('main_wb_') ? '补充任务要求' : '发送消息'} placeholderTextColor={theme.textSecondary} multiline editable={!sending}
                 style={[styles.composerInput, { color: theme.text }]} />
-              {keyboardVisible && !draftPrompt.trim() && !sending ? (
+              {keyboardVisible && !draftPrompt.trim() && !draftFiles.length && !sending ? (
                 <Pressable accessibilityRole="button" accessibilityLabel="收起键盘" onPress={Keyboard.dismiss} style={styles.circleSendBtn}>
                   <NavIcon name="keyboard.chevron.compact.down" fallback="⌄" color={theme.textSecondary} />
                 </Pressable>
@@ -1154,11 +1271,17 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
     <View style={styles.flex}>
       <View {...edgePanResponder.panHandlers} style={styles.flex}
         accessibilityElementsHidden={drawerVisible} importantForAccessibility={drawerVisible ? 'no-hide-descendants' : 'auto'}>
-        <ChatPageContext.Provider value={{ content: chatPage, onFocus: onChatFocus }}>
+        <ChatPageContext.Provider value={{ content: chatPage, onFocus: onChatFocus, sendNote, openTaskChat }}>
           {children}
         </ChatPageContext.Provider>
       </View>
 
+      {preview && <AttachmentPreview key={preview.id} cfg={config} file={preview} onClose={closePreview} />}
+      {!!receipt && <View pointerEvents="none" accessibilityLiveRegion="polite"
+        style={{ position: 'absolute', alignSelf: 'center', top: insets.top + 48, zIndex: 65,
+          borderRadius: 18, paddingVertical: 9, paddingHorizontal: 18, backgroundColor: theme.success }}>
+        <Text style={{ color: theme.background, fontWeight: '600' }}>已发送给 Agent</Text>
+      </View>}
       {drawerVisible ? (
         <View
           style={{
@@ -1211,9 +1334,7 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
                 if ((action === 'new' || action === 'project') && pathname !== '/') router.navigate('/');
                 if (action === 'new') void handleNewChat();
                 else if (action === 'project') setProjectPickerVisible(true);
-                else if (action === 'memory') {
-                  if (pathname !== '/memory') router.navigate({ pathname: '/memory', params: { from: pathname } } as Href);
-                } else router.navigate(({ workbench: '/workbench', notes: '/notes', profile: '/explore' } as const)[action] as Href);
+                else router.navigate(({ workbench: '/workbench', notes: '/notes', profile: '/explore' } as const)[action] as Href);
               }}
             />
           </Animated.View>
@@ -1598,6 +1719,7 @@ function TurnProcess({ detail, steps = [], expanded, onToggle, pending = false, 
 }) {
   const theme = useTheme();
   const lines = detail.split('\n').filter(Boolean);
+  if (lines.length > 1 && lines[0].startsWith('正在判断「')) lines[0] = '已接收请求';
   const last = steps.length ? steps[steps.length - 1].text : lines[lines.length - 1];
   const label = pending ? last || fallback || '正在发送消息' : '处理过程';
   return <View>
@@ -1610,7 +1732,7 @@ function TurnProcess({ detail, steps = [], expanded, onToggle, pending = false, 
     {expanded && <View style={[styles.processDetail, { borderColor: theme.border }]}>
       {lines.map((line, index) => <Text key={index} selectable style={{ color: theme.textSecondary }}>{line}</Text>)}
       {steps.map(step => <View key={step.seq} style={styles.processStep}>
-        <Text style={{ color: theme.textSecondary, fontVariant: ['tabular-nums'], fontSize: 12 }}>{formatClock(step.at)}</Text>
+        <Text style={{ color: theme.textSecondary, fontVariant: ['tabular-nums'], fontSize: 12 }}>{formatClock(step.at, true)}</Text>
         <Text selectable style={{ color: theme.text, flex: 1, lineHeight: 20 }}>{step.text}</Text>
       </View>)}
       {!lines.length && !steps.length && <Text style={{ color: theme.textSecondary }}>{fallback || '暂无步骤'}</Text>}
@@ -1762,7 +1884,6 @@ const styles = StyleSheet.create({
     width: '100%', maxWidth: MaxContentWidth, alignSelf: 'center', paddingHorizontal: 12,
     paddingTop: 6, flexDirection: 'row', alignItems: 'flex-end', gap: 8,
   },
-  addButton: { width: 44, height: 44, marginBottom: 2, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
   composerPill: { flex: 1, borderRadius: 24, padding: 6, paddingLeft: 14, flexDirection: 'row', alignItems: 'flex-end', gap: 4 },
   composerInput: { flex: 1, minWidth: 0, fontSize: 16, lineHeight: 22, paddingVertical: 7, minHeight: 36, maxHeight: 120 },
   projectTag: { alignSelf: 'center', maxWidth: '85%', flexDirection: 'row', gap: 6, alignItems: 'center', padding: 4 },

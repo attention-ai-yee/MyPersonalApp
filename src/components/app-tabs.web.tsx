@@ -29,6 +29,7 @@ export default function AppTabs() {
           <TabTrigger name="notes" href="/notes" asChild>
             <TabButton>笔记</TabButton>
           </TabTrigger>
+          <TabTrigger name="agent-activity" href={'/agent-activity' as Href} style={{ display: 'none' }} />
           <TabTrigger name="memory" href={'/memory' as Href} style={{ display: 'none' }} />
           <TabTrigger name="explore" href="/explore" asChild>
             <TabButton>我的</TabButton>

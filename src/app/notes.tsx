@@ -1,7 +1,8 @@
+import { useSendNoteToChat } from '@/components/chat-workspace';
 import { NavIcon } from '@/components/nav-icon';
 import { HeaderAction, PageHeader, pageStyles } from '@/components/page-header';
 import { Image } from 'expo-image';
-import { type Href, useFocusEffect, useRouter } from 'expo-router';
+import { type Href, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
@@ -18,7 +19,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AppleNoteEditor, extractNotePreview } from '@/components/AppleNoteEditor';
 import { MaxContentWidth, Spacing } from '@/constants/theme';
-import { getAgentMemory, saveAgentMemory, sendAgentChat } from '@/db/agent-client';
+import { getAgentMemory, saveAgentMemory } from '@/db/agent-client';
 import { loadBridgeConfig } from '@/db/bridge-client';
 import {
   createNote,
@@ -52,6 +53,9 @@ export default function NotesScreen() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const sendNote = useSendNoteToChat();
+  const { noteId } = useLocalSearchParams<{ noteId?: string }>();
+  const [fromWorkbench, setFromWorkbench] = useState(false);
 
   const [notes, setNotes] = useState<NoteItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -69,6 +73,7 @@ export default function NotesScreen() {
     try {
       const nextNotes = await listNotes();
       setNotes(nextNotes);
+      return nextNotes;
     } catch (err) {
       setBanner({
         kind: 'error',
@@ -82,8 +87,19 @@ export default function NotesScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      void loadData();
-    }, [loadData]),
+      let focused = true;
+      void loadData().then(items => {
+        if (!focused || !noteId || !items) return;
+        const item = items.find(note => String(note.id) === noteId);
+        if (item) {
+          setEditingNote(item);
+          setEditorVisible(true);
+          setFromWorkbench(true);
+        }
+        router.setParams({ noteId: undefined });
+      });
+      return () => { focused = false; };
+    }, [loadData, noteId, router]),
   );
 
   const filteredNotes = useMemo(() => {
@@ -168,24 +184,12 @@ export default function NotesScreen() {
     ]);
   };
 
-  const handleSendToAgent = async (item: NoteItem) => {
-    setBanner(null);
-    try {
-      const cfg = await loadBridgeConfig();
-      if (!cfg.url || !cfg.token) {
-        Alert.alert('尚未连接个人 Agent', '请先在「我的 → 设置」中配置连接信息。');
-        return;
-      }
-      const cleanText = item.content.replace(/!\[[^\]]*\]\(data:image\/[^)]+\)/g, '[附图]').trim();
-      const prompt = cleanText ? `${item.title}\n\n${cleanText}` : item.title;
-      await sendAgentChat(cfg, prompt);
-      setBanner({ kind: 'success', text: `已发给个人 Agent：${item.title}` });
-      router.push('/' as Href);
-    } catch (err) {
-      setBanner({
-        kind: 'error',
-        text: err instanceof Error ? err.message : '发送给 Agent 失败',
-      });
+  const handleSendToAgent = (item: NoteItem) => {
+    const cleanText = item.content.replace(/!\[[^\]]*\]\(data:image\/[^)]+\)/g, '[附图]').trim();
+    if (sendNote([item.title, cleanText].filter(Boolean).join('\n\n'))) {
+      setEditorVisible(false);
+      setEditingNote(null);
+      setFromWorkbench(false);
     }
   };
 
@@ -200,7 +204,7 @@ export default function NotesScreen() {
       const current = await getAgentMemory(cfg);
       const cleanText = item.content.replace(/!\[[^\]]*\]\(data:image\/[^)]+\)/g, '[附图]').trim();
       const entry = `\n- [${item.tag}] **${item.title}**${cleanText ? `：${cleanText}` : ''}`;
-      await saveAgentMemory(cfg, `${current.trimEnd()}${entry}\n`);
+      await saveAgentMemory(cfg, `${current.trimEnd()}${entry}\n`, current);
       setBanner({ kind: 'success', text: `已存入个人 Agent 长期记忆：${item.title}` });
     } catch (err) {
       setBanner({
@@ -257,7 +261,7 @@ export default function NotesScreen() {
                   </View>
                   <View style={styles.rowTagWrap}>
                     <Text style={[styles.rowTagText, { color: theme.textSecondary }]}>
-                      #{item.tag}
+                      {item.tag === '待办' && item.completedAt ? '已完成' : '#' + item.tag}
                     </Text>
                   </View>
                 </View>
@@ -405,7 +409,10 @@ export default function NotesScreen() {
         onClose={() => {
           setEditorVisible(false);
           setEditingNote(null);
-          void loadData();
+          if (fromWorkbench) {
+            setFromWorkbench(false);
+            router.navigate('/workbench' as Href);
+          } else void loadData();
         }}
         onSendToAgent={(n) => void handleSendToAgent(n)}
         onSaveToMemory={(n) => void handleSaveToMemory(n)}

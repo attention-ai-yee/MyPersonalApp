@@ -95,6 +95,14 @@ def seed_default_files() -> None:
         )
 
 
+def save_config_values(values: dict) -> None:
+    raw = yaml.safe_load(CONFIG_FILE.read_text(encoding="utf-8")) or {}
+    raw.update(values)
+    staged = CONFIG_FILE.with_suffix(".yaml.tmp")
+    staged.write_text(yaml.safe_dump(raw, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    staged.replace(CONFIG_FILE)
+
+
 def load_or_create_token() -> str:
     env_tok = os.environ.get("AGENT_TOKEN", "").strip()
     if len(env_tok) >= 16:
@@ -126,6 +134,7 @@ class AgentConfig:
     host: str = "127.0.0.1"
     port: int = 8788
     token: str = ""
+    user_name: str = "Ian"
 
     def resolve_project(self, name_or_path: str) -> tuple[str, str] | None:
         raw = (name_or_path or "").strip()
@@ -165,6 +174,7 @@ def load_config() -> AgentConfig:
     }
     return AgentConfig(
         projects=projects,
+        user_name=str(raw.get("user_name") or "Ian"),
         concurrency=max(1, min(4, int(raw.get("concurrency", 2)))),
         default_model=str(raw.get("default_model") or "gemini-3.8-flash-medium"),
         max_main_turns=max(5, int(raw.get("max_main_turns", 30))),

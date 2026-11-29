@@ -1,3 +1,4 @@
+import { ChatMarkdown } from '@/components/chat-markdown';
 import { HeaderAction, PageHeader, pageStyles } from '@/components/page-header';
 import { type Href, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
@@ -10,7 +11,6 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Fonts, MaxContentWidth } from '@/constants/theme';
 import { getAgentMemory, saveAgentMemory } from '@/db/agent-client';
 import { loadBridgeConfig, type BridgeConfig } from '@/db/bridge-client';
-import { editMemoryField, memoryFields, readMemoryField } from '@/db/memory-fields';
 import { useTheme } from '@/hooks/use-theme';
 
 type Document = { config: BridgeConfig; saved: string; draft: string };
@@ -24,7 +24,7 @@ export default function MemoryScreen() {
   const router = useRouter();
   const { from } = useLocalSearchParams<{ from?: string }>();
   const [doc, setDoc] = useState<Document | null>(null);
-  const [mode, setMode] = useState<'配置' | '全文'>('配置');
+  const [editing, setEditing] = useState(false);
   const [loading, setLoading] = useState(true);
   const [unpaired, setUnpaired] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -77,10 +77,12 @@ export default function MemoryScreen() {
         setError('长期记忆已在其他地方更新。请先复制要保留的修改，再载入最新版。');
         return;
       }
-      const saved = await saveAgentMemory(doc.config, doc.draft);
+      const saved = await saveAgentMemory(doc.config, doc.draft, doc.saved);
       setDoc(prev => prev && sameAgent(prev.config, doc.config) ? { ...prev, saved, draft: saved } : prev);
       setJustSaved(true);
+      setEditing(false);
     } catch (err) {
+      if (err instanceof Error && err.message.includes('记忆已更新')) setConflict(true);
       setError(err instanceof Error ? err.message : '保存失败，请重试');
     } finally {
       savePending.current = false;
@@ -89,12 +91,12 @@ export default function MemoryScreen() {
   };
 
   const inputStyle = [styles.input, { backgroundColor: theme.backgroundElement, borderColor: theme.border, color: theme.text }];
-  const target = from === '/workbench' || from === '/notes' || from === '/explore' ? from : '/';
+  const target = from === '/agent-activity' || from === '/workbench' || from === '/notes' || from === '/explore' ? from : '/';
   return (
     <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       style={[styles.screen, { backgroundColor: theme.background }]}>
       <PageHeader title="长期记忆" onBack={() => router.navigate(target as Href)}
-        trailing={<HeaderAction label={saving ? '保存中…' : '保存'} disabled={!dirty || loading || saving || conflict} onPress={() => void save()} />} />
+        trailing={editing ? <HeaderAction label={saving ? '保存中…' : '保存'} disabled={!dirty || loading || saving || conflict} onPress={() => void save()} /> : <HeaderAction label="编辑" disabled={!doc || loading} onPress={() => setEditing(true)} />} />
       <View style={styles.page}>
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={[pageStyles.content, { paddingBottom: Math.max(24, insets.bottom) }]}>
           {loading && <ActivityIndicator color={theme.accent} />}
@@ -110,22 +112,13 @@ export default function MemoryScreen() {
             }}><Text style={{ color: theme.accent }}>{conflict ? '放弃本页修改并载入最新版' : '重新读取'}</Text></Pressable>
           </View>}
           {doc && <>
-            <View style={[styles.modes, { backgroundColor: theme.backgroundElement }]}>
-              {(['配置', '全文'] as const).map(item => <Pressable key={item} accessibilityRole="tab"
-                accessibilityState={{ selected: mode === item }} onPress={() => setMode(item)}
-                style={[styles.mode, mode === item && { backgroundColor: theme.accentSoft }]}>
-                <Text style={{ color: mode === item ? theme.accent : theme.textSecondary }}>{item}</Text>
-              </Pressable>)}
-            </View>
-            {mode === '配置' ? memoryFields.map(field => <View key={field} style={styles.group}>
-              <Text style={[styles.label, { color: theme.text }]}>{field}</Text>
-              <TextInput accessibilityLabel={field} value={readMemoryField(doc.draft, field)} editable={!saving && !loading}
-                onChangeText={value => changeDraft(editMemoryField(doc.draft, field, value))} style={inputStyle} />
-            </View>) : <View style={styles.group}>
-              <Text style={[styles.label, { color: theme.text }]}>memory.md</Text>
-              <TextInput accessibilityLabel="长期记忆全文" multiline textAlignVertical="top" autoCapitalize="none"
-                editable={!saving && !loading} value={doc.draft} onChangeText={changeDraft} style={[inputStyle, styles.editor]} />
-            </View>}
+            <Text style={[pageStyles.caption, { color: theme.textSecondary }]}>Agent 会在对话中整理你明确提过的长期偏好和目标。你可以在这里纠正它。</Text>
+            {editing ? <TextInput accessibilityLabel="长期记忆全文" multiline textAlignVertical="top" autoCapitalize="none"
+              editable={!saving && !loading} value={doc.draft} onChangeText={changeDraft} style={[inputStyle, styles.editor]} />
+              : <ChatMarkdown content={doc.saved.trim() || '暂无长期记忆'} />}
+            {editing && <Pressable accessibilityRole="button" disabled={saving} onPress={() => {
+              changeDraft(doc.saved); setEditing(false); setConflict(false); setError('');
+            }}><Text style={{ color: theme.accent }}>取消编辑</Text></Pressable>}
             {(dirty || justSaved) && <Text accessibilityLiveRegion="polite" style={{ color: theme.textSecondary }}>
               {dirty ? '有未保存的修改' : '已保存到个人 Agent'}
             </Text>}
@@ -139,9 +132,6 @@ export default function MemoryScreen() {
 const styles = StyleSheet.create({
   screen: { flex: 1 },
   page: { flex: 1, width: '100%', maxWidth: MaxContentWidth, alignSelf: 'center' },
-  modes: { flexDirection: 'row', borderRadius: 12, padding: 3 },
-  mode: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 40, borderRadius: 10 },
-  label: { fontSize: 15, fontWeight: '600' },
   group: { gap: 8 },
   input: { minHeight: 48, fontSize: 16, ...pageStyles.field, padding: 12 },
   editor: { minHeight: 280, lineHeight: 22, fontFamily: Fonts.mono },

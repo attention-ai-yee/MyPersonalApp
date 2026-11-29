@@ -132,11 +132,15 @@ class AgentDB:
                 "ALTER TABLE chat_messages ADD COLUMN conversation_id TEXT",
                 "ALTER TABLE chat_messages ADD COLUMN process_summary TEXT",
                 "ALTER TABLE tasks ADD COLUMN chat_conversation_id TEXT",
+                "ALTER TABLE tasks ADD COLUMN pending_followup TEXT NOT NULL DEFAULT ''",
             ):
                 try:
                     self._conn.execute(stmt)
                 except sqlite3.OperationalError:
                     pass
+            if "attachments_json" not in {row["name"] for row in self._conn.execute("PRAGMA table_info(chat_messages)")}:
+                self._conn.execute("ALTER TABLE chat_messages ADD COLUMN attachments_json TEXT")
+                self._recover_message_attachments()
             self._conn.execute(
                 "UPDATE conversations SET updated_at = started_at WHERE updated_at IS NULL"
             )
@@ -161,6 +165,31 @@ class AgentDB:
                     (cid,),
                 )
             self._conn.commit()
+
+    def _recover_message_attachments(self) -> None:
+        # Older versions stored the file IDs in the task prompt and filenames in its user message.
+        rows = self._conn.execute("""
+            SELECT m.*, t.prompt FROM chat_messages m JOIN tasks t ON t.id = (
+                SELECT CASE WHEN a.role='agent' AND a.route_action='new_task' THEN a.task_id END
+                FROM chat_messages a WHERE a.conversation_id=m.conversation_id
+                AND a.rowid>m.rowid ORDER BY a.rowid LIMIT 1)
+            WHERE m.role='user' AND instr(m.text, '📎 ')>0 AND t.chat_conversation_id=m.conversation_id
+        """).fetchall()
+        for row in rows:
+            _, marker, raw = row["prompt"].partition("若无法读取，请明确说明。\n")
+            if not marker:
+                continue
+            try:
+                refs, _ = json.JSONDecoder().raw_decode(raw)
+                paths = [Path(ref["路径"]) for ref in refs]
+            except (ValueError, TypeError, KeyError):
+                continue
+            if any(p.parent.name != row["conversation_id"] for p in paths):
+                continue
+            files = [self._conn.execute("SELECT id,filename,content_type,size FROM files WHERE id=?", (p.stem,)).fetchone() for p in paths]
+            if files and all(files) and row["text"].endswith("\n" + "\n".join("📎 " + f["filename"] for f in files)):
+                self._conn.execute("UPDATE chat_messages SET attachments_json=? WHERE id=?",
+                                   (json.dumps([dict(f) for f in files], ensure_ascii=False), row["id"]))
 
     def _rows_to_dicts(self, rows: List[sqlite3.Row]) -> List[Dict[str, Any]]:
         return [dict(r) for r in rows]
@@ -282,11 +311,14 @@ class AgentDB:
         task_id: Optional[str] = None,
         conversation_id: Optional[str] = None,
         process_summary: Optional[str] = None,
+        files: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         now = utc_now()
+        attachments = [{k: f[k] for k in ("id", "filename", "content_type", "size")} for f in files or []]
         msg = {
             "id": f"msg_{uuid.uuid4().hex[:12]}",
             "role": role,
+            "attachments": attachments,
             "process_summary": process_summary,
             "text": text,
             "route_action": route_action,
@@ -296,8 +328,9 @@ class AgentDB:
         }
         with self._lock:
             self._conn.execute(
-                "INSERT INTO chat_messages (id, role, text, route_action, task_id, conversation_id, at, process_summary) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (msg["id"], msg["role"], msg["text"], msg["route_action"], msg["task_id"], msg["conversation_id"], msg["at"], process_summary),
+                "INSERT INTO chat_messages (id, role, text, route_action, task_id, conversation_id, at, process_summary, attachments_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (msg["id"], role, text, route_action, task_id, conversation_id, now, process_summary,
+                 json.dumps(attachments, ensure_ascii=False) if attachments else None),
             )
             if conversation_id:
                 self._conn.execute(
@@ -335,6 +368,8 @@ class AgentDB:
                     (limit,),
                 ).fetchall()
         items = self._rows_to_dicts(rows)
+        for item in items:
+            item["attachments"] = json.loads(item.pop("attachments_json") or "[]")
         items.reverse()
         return items
 
@@ -358,10 +393,13 @@ class AgentDB:
         prompt: str,
         state: str = "queued",
         chat_conversation_id: Optional[str] = None,
+        workbench_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         now = utc_now()
+        if workbench_id:
+            chat_conversation_id = "main_" + workbench_id
         task = {
-            "id": f"task_{uuid.uuid4().hex[:10]}",
+            "id": workbench_id or f"task_{uuid.uuid4().hex[:10]}",
             "title": title.strip()[:80] or "未命名任务",
             "project": project,
             "prompt": prompt,
@@ -372,7 +410,12 @@ class AgentDB:
             "created_at": now,
             "updated_at": now,
         }
-        with self._lock:
+        with self._lock, self._conn:
+            if workbench_id:
+                self._conn.execute(
+                    "INSERT INTO conversations (id,kind,title,started_at,updated_at) VALUES (?, 'main', ?, ?, ?)",
+                    (chat_conversation_id, task["title"], now, now),
+                )
             self._conn.execute(
                 """
                 INSERT INTO tasks (id, title, project, prompt, state, conversation_id, chat_conversation_id, result_summary, created_at, updated_at)
@@ -393,6 +436,21 @@ class AgentDB:
             )
             self._conn.commit()
         return task
+
+    def append_followup(self, task_id: str, text: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE tasks SET pending_followup = pending_followup || char(10) || ? WHERE id = ?",
+                (text, task_id),
+            )
+
+    def workbench_tasks(self, day) -> List[Dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id,title,project,state,chat_conversation_id FROM tasks WHERE id GLOB ? ORDER BY created_at DESC",
+                (f"wb_{day:%Y%m%d}_*",),
+            ).fetchall()
+        return self._rows_to_dicts(rows)
 
     def get_task(self, task_id: str) -> Optional[Dict[str, Any]]:
         with self._lock:
@@ -426,6 +484,8 @@ class AgentDB:
         if state is not None:
             fields.append("state = ?")
             vals.append(state)
+            if state in {"running", "canceled"}:
+                fields.append("pending_followup = ''")
         if conversation_id is not None:
             fields.append("conversation_id = ?")
             vals.append(conversation_id)

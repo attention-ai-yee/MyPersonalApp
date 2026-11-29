@@ -2,7 +2,7 @@ import * as SQLite from 'expo-sqlite';
 import { Platform } from 'react-native';
 
 export const DATABASE_NAME = 'mypersonalapp.db';
-export const CURRENT_SCHEMA_VERSION = 2;
+export const CURRENT_SCHEMA_VERSION = 3;
 
 export type NoteTag = '备忘' | '待办' | '想法' | '验证';
 
@@ -14,6 +14,7 @@ export interface NoteItem {
   content: string;
   tag: NoteTag;
   pinned: boolean;
+  completedAt: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -47,6 +48,7 @@ export interface BackupPayload {
     content: string;
     tag: NoteTag;
     pinned: boolean;
+    completedAt?: string | null;
     createdAt: string;
     updatedAt: string;
   }>;
@@ -63,6 +65,7 @@ interface NoteRow {
   content: string;
   tag: string;
   pinned: number;
+  completed_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -205,6 +208,12 @@ async function runMigrations(db: SQLite.SQLiteDatabase): Promise<void> {
       await db.execAsync('PRAGMA user_version = 2;');
     });
   }
+
+  if (version < 3) {
+    await db.withTransactionAsync(async () => {
+      await db.execAsync('ALTER TABLE notes ADD COLUMN completed_at TEXT; PRAGMA user_version = 3;');
+    });
+  }
 }
 
 async function recordLaunchNative(db: SQLite.SQLiteDatabase): Promise<void> {
@@ -255,6 +264,7 @@ export async function initDatabase(): Promise<void> {
                 '当前为浏览器内存预览；打包为 iOS IPA 并安装到 iPhone 后将自动使用原生 expo-sqlite 持久存储。',
               tag: '验证',
               pinned: true,
+              completedAt: null,
               createdAt: now,
               updatedAt: now,
             },
@@ -326,7 +336,7 @@ export async function listNotes(): Promise<NoteItem[]> {
 
   const db = await getNativeDb();
   const rows = await db.getAllAsync<NoteRow>(
-    'SELECT id, title, content, tag, pinned, created_at, updated_at FROM notes ORDER BY pinned DESC, updated_at DESC, id DESC'
+    'SELECT id, title, content, tag, pinned, completed_at, created_at, updated_at FROM notes ORDER BY pinned DESC, updated_at DESC, id DESC'
   );
 
   return rows.map((row) => ({
@@ -335,6 +345,7 @@ export async function listNotes(): Promise<NoteItem[]> {
     content: row.content,
     tag: normalizeTag(row.tag),
     pinned: row.pinned === 1,
+    completedAt: row.completed_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }));
@@ -365,6 +376,7 @@ export async function createNote(input: {
       content,
       tag,
       pinned: false,
+      completedAt: null,
       createdAt: now,
       updatedAt: now,
     };
@@ -384,6 +396,7 @@ export async function createNote(input: {
     content,
     tag,
     pinned: false,
+    completedAt: null,
     createdAt: now,
     updatedAt: now,
   };
@@ -408,7 +421,7 @@ export async function updateNote(input: {
   if (Platform.OS === 'web') {
     webStore.notes = webStore.notes.map((item) =>
       item.id === input.id
-        ? { ...item, title: resolvedTitle, content, tag, updatedAt: now }
+        ? { ...item, title: resolvedTitle, content, tag, completedAt: tag === '待办' ? item.completedAt : null, updatedAt: now }
         : item
     );
     return;
@@ -416,9 +429,23 @@ export async function updateNote(input: {
 
   const db = await getNativeDb();
   await db.runAsync(
-    'UPDATE notes SET title = ?, content = ?, tag = ?, updated_at = ? WHERE id = ?',
-    [resolvedTitle, content, tag, now, input.id]
+    "UPDATE notes SET title = ?, content = ?, tag = ?, completed_at = CASE WHEN ? = '待办' THEN completed_at END, updated_at = ? WHERE id = ?",
+    [resolvedTitle, content, tag, tag, now, input.id]
   );
+}
+
+export async function setTodoCompleted(id: number, completed: boolean): Promise<void> {
+  await initDatabase();
+  const now = new Date().toISOString();
+  const completedAt = completed ? now : null;
+  if (Platform.OS === 'web') {
+    webStore.notes = webStore.notes.map(note =>
+      note.id === id && note.tag === '待办' ? { ...note, completedAt, updatedAt: now } : note
+    );
+    return;
+  }
+  const db = await getNativeDb();
+  await db.runAsync("UPDATE notes SET completed_at = ?, updated_at = ? WHERE id = ? AND tag = '待办'", [completedAt, now, id]);
 }
 
 export async function togglePinNote(id: number): Promise<void> {
@@ -511,6 +538,7 @@ export async function exportBackupPayload(appVersion: string): Promise<BackupPay
       content: n.content,
       tag: n.tag,
       pinned: n.pinned,
+      completedAt: n.completedAt,
       createdAt: n.createdAt,
       updatedAt: n.updatedAt,
     })),
@@ -553,6 +581,7 @@ export async function importBackupPayload(
       content: typeof item.content === 'string' ? item.content : '',
       tag: normalizeTag(typeof item.tag === 'string' ? item.tag : '备忘'),
       pinned: Boolean(item.pinned),
+      completedAt: item.tag === '待办' && typeof item.completedAt === 'string' && Number.isFinite(Date.parse(item.completedAt)) ? item.completedAt : null,
       createdAt: typeof item.createdAt === 'string' && item.createdAt ? item.createdAt : now,
       updatedAt: typeof item.updatedAt === 'string' && item.updatedAt ? item.updatedAt : now,
     }));
@@ -594,12 +623,13 @@ export async function importBackupPayload(
 
     for (const note of validNotes) {
       await db.runAsync(
-        'INSERT INTO notes (title, content, tag, pinned, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+        'INSERT INTO notes (title, content, tag, pinned, completed_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
         [
           note.title,
           note.content,
           note.tag,
           note.pinned ? 1 : 0,
+          note.completedAt,
           note.createdAt,
           note.updatedAt,
         ]

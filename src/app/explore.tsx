@@ -19,6 +19,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Fonts, MaxContentWidth, Spacing } from '@/constants/theme';
 import {
+  DEFAULT_USER_NAME,
   fetchAgentStatus,
   type AgentStatus,
 } from '@/db/agent-client';
@@ -59,7 +60,7 @@ export default function MeScreen() {
 
   const [settingsVisible, setSettingsVisible] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{
-    kind: 'success' | 'error';
+    kind: 'success' | 'info' | 'error';
     text: string;
   } | null>(null);
 
@@ -105,7 +106,8 @@ export default function MeScreen() {
         setStatusMessage({ kind: 'success', text: msg });
       });
       setStatusMessage({
-        kind: outcome.status === 'error' || outcome.status === 'unavailable' ? 'error' : 'success',
+        kind: outcome.status === 'restart-required' ? 'info'
+          : outcome.status === 'error' || outcome.status === 'unavailable' ? 'error' : 'success',
         text: outcome.message,
       });
       setOtaSnapshot(getOtaSnapshot());
@@ -133,6 +135,19 @@ export default function MeScreen() {
           ? '原生 Debug'
           : '独立 Release';
 
+  const bannerColors = {
+    success: [theme.successSoft, theme.success],
+    error: [theme.dangerSoft, theme.danger],
+    info: [theme.accentSoft, theme.accent],
+  };
+  const statusBanner = statusMessage && (
+    <View style={[styles.banner, { backgroundColor: bannerColors[statusMessage.kind][0] }]}>
+      <Text accessibilityLiveRegion="polite" style={[styles.bannerText, { color: bannerColors[statusMessage.kind][1] }]}>
+        {statusMessage.text}
+      </Text>
+    </View>
+  );
+
   return (
     <View style={[styles.flex, { backgroundColor: theme.background }]}>
       <PageHeader title="我的" onBack={() => router.navigate('/')} />
@@ -152,24 +167,7 @@ export default function MeScreen() {
           { paddingTop: Spacing.three, paddingBottom: Math.max(insets.bottom + 16, Spacing.four) },
         ]}>
         <View style={styles.innerColumn}>
-          {statusMessage ? (
-            <View
-              style={[
-                styles.banner,
-                {
-                  backgroundColor:
-                    statusMessage.kind === 'success' ? theme.successSoft : theme.dangerSoft,
-                },
-              ]}>
-              <Text
-                style={[
-                  styles.bannerText,
-                  { color: statusMessage.kind === 'success' ? theme.success : theme.danger },
-                ]}>
-                {statusMessage.text}
-              </Text>
-            </View>
-          ) : null}
+          {statusBanner}
 
           {/* Profile / Agent Overview Card */}
           <View
@@ -183,7 +181,7 @@ export default function MeScreen() {
                   <Text style={[styles.avatarText, { color: theme.accent }]}>✦</Text>
                 </View>
                 <View style={styles.flex}>
-                  <Text style={[styles.profileName, { color: theme.text }]}>个人 Agent 空间</Text>
+                  <Text style={[styles.profileName, { color: theme.text }]}>{agentStatus?.user_name || DEFAULT_USER_NAME}</Text>
                   <Text style={[styles.helperText, { color: theme.textSecondary }]} numberOfLines={1}>
                     {agentStatus?.online
                       ? `在线 · agy ${agentStatus.agy_version}`
@@ -246,7 +244,7 @@ export default function MeScreen() {
               <View style={styles.menuLeft}>
                 <Text style={[styles.menuTitle, { color: theme.text }]}>长期记忆</Text>
                 <Text style={[styles.menuSub, { color: theme.textSecondary }]}>
-                  查看和编辑 Agent 的跨对话记忆与偏好
+                  查看或纠正 Agent 自动记住的偏好
                 </Text>
               </View>
               <Text style={[styles.menuArrow, { color: theme.textSecondary }]}>›</Text>
@@ -362,6 +360,7 @@ export default function MeScreen() {
                     {otaBusy ? '正在检查热更新...' : '检查并应用热更新'}
                   </Text>
                 </Pressable>
+                {settingsVisible && statusBanner}
               </View>
 
               {/* Agent Connection */}

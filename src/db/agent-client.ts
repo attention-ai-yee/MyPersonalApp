@@ -1,5 +1,7 @@
 import type { BridgeConfig } from '@/db/bridge-client';
 
+export const DEFAULT_USER_NAME = 'Ian';
+
 const DEFAULT_TIMEOUT_MS = 18000;
 const CHAT_TIMEOUT_MS = 135000;
 
@@ -22,6 +24,8 @@ export interface AgentStatus {
   paused: boolean;
   version: string;
   agy_version: string;
+  user_name?: string;
+  default_model?: string;
   concurrency: number;
   auto_approve?: boolean;
   running_tasks: number;
@@ -32,9 +36,19 @@ export interface AgentStatus {
   projects: AgentProject[];
 }
 
+export interface ChatAttachment {
+  id: string;
+  filename: string;
+  content_type: string;
+  size?: number;
+  localUri?: string;
+  localFile?: File;
+}
+
 export interface AgentChatMessage {
   id: string;
   role: 'user' | 'agent' | string;
+  attachments?: ChatAttachment[];
   text: string;
   route_action?: string | null;
   process_summary?: string | null;
@@ -58,6 +72,7 @@ export interface AgentTask {
   title: string;
   project: string;
   prompt: string;
+  chat_conversation_id?: string | null;
   state: AgentTaskState;
   conversation_id?: string | null;
   result_summary?: string | null;
@@ -181,7 +196,9 @@ export async function sendAgentChat(
   cfg: Pick<BridgeConfig, 'url' | 'token'>,
   text: string,
   conversationId?: string | null,
-  requestId?: string
+  requestId?: string,
+  fileIds?: string[],
+  attachmentProject?: string | null
 ): Promise<{
   ok: boolean;
   conversation_id?: string;
@@ -193,7 +210,8 @@ export async function sendAgentChat(
     cfg.url,
     '/api/chat',
     cfg.token,
-    { method: 'POST', body: JSON.stringify({ text, conversation_id: conversationId ?? undefined, request_id: requestId }) },
+    { method: 'POST', body: JSON.stringify({ text, conversation_id: conversationId ?? undefined, request_id: requestId,
+      file_ids: fileIds, attachment_project: attachmentProject ?? undefined }) },
     CHAT_TIMEOUT_MS
   );
 }
@@ -315,15 +333,60 @@ export async function getAgentMemory(cfg: Pick<BridgeConfig, 'url' | 'token'>): 
 
 export async function saveAgentMemory(
   cfg: Pick<BridgeConfig, 'url' | 'token'>,
-  content: string
+  content: string,
+  previous?: string
 ): Promise<string> {
   const res = await requestJson<{ ok: boolean; content: string }>(
     cfg.url,
     '/api/memory',
     cfg.token,
-    { method: 'PUT', body: JSON.stringify({ content }) }
+    { method: 'PUT', body: JSON.stringify({ content, previous }) }
   );
   return res.content ?? '';
+}
+
+export interface PrioritySuggestion {
+  taskId?: string;
+  project?: string;
+  context?: string;
+  action: string;
+  why: string;
+  sources: string[];
+}
+
+export type DelegatedTask = Pick<AgentTask, 'id' | 'title' | 'project' | 'state' | 'chat_conversation_id'>;
+
+export interface DailyPlan {
+  projects?: string[];
+  delegated?: DelegatedTask[];
+  day: string;
+  items: PrioritySuggestion[];
+}
+
+export interface PlanNote {
+  id: number;
+  title: string;
+  text: string;
+  tag: string;
+  pinned: boolean;
+  completed: boolean;
+  updated: string;
+}
+
+export function getDailyPlan(cfg: BridgeConfig, day: string, notes: PlanNote[]): Promise<DailyPlan> {
+  return requestJson(cfg.url, '/api/workbench/priorities', cfg.token,
+    { method: 'POST', body: JSON.stringify({ day, notes }) }, 110000);
+}
+
+export function delegatePriority(cfg: BridgeConfig, day: string, item: PrioritySuggestion, instruction: string, project: string) {
+  return requestJson<{ task: DelegatedTask }>(cfg.url, '/api/workbench/delegate', cfg.token, {
+    method: 'POST', body: JSON.stringify({ day, original: item.action, why: item.why, sources: item.sources,
+      context: item.context ?? '', instruction, project }),
+  });
+}
+
+export function listDelegatedTasks(cfg: BridgeConfig, day: string) {
+  return requestJson<{ tasks: DelegatedTask[] }>(cfg.url, '/api/workbench/tasks?day=' + encodeURIComponent(day), cfg.token);
 }
 
 export async function listAgentFeed(cfg: Pick<BridgeConfig, 'url' | 'token'>): Promise<AgentFeedItem[]> {
@@ -344,14 +407,20 @@ export async function resumeAgent(cfg: Pick<BridgeConfig, 'url' | 'token'>): Pro
   return requestJson<AgentStatus>(cfg.url, '/api/panic/resume', cfg.token, { method: 'POST' });
 }
 
+export type AgentModel = { slug: string; label: string };
+
+export function listAgentModels(cfg: Pick<BridgeConfig, 'url' | 'token'>) {
+  return requestJson<{ models: AgentModel[] }>(cfg.url, '/api/models', cfg.token, {}, 30000);
+}
+
 export async function updateAgentConfig(
   cfg: Pick<BridgeConfig, 'url' | 'token'>,
-  patch: { auto_approve?: boolean }
+  patch: { auto_approve?: boolean; default_model?: string }
 ): Promise<AgentStatus> {
   return requestJson<AgentStatus>(cfg.url, '/api/config', cfg.token, {
     method: 'POST',
     body: JSON.stringify(patch),
-  });
+  }, patch.default_model ? 30000 : DEFAULT_TIMEOUT_MS);
 }
 
 export function connectAgentWebSocket(

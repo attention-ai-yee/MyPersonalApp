@@ -15,6 +15,7 @@ export default function AppTabs() {
         <TabTrigger name="index" href="/" />
         <TabTrigger name="workbench" href={'/workbench' as Href} />
         <TabTrigger name="notes" href="/notes" />
+        <TabTrigger name="agent-activity" href={'/agent-activity' as Href} style={{ display: 'none' }} />
         <TabTrigger name="memory" href={'/memory' as Href} />
         <TabTrigger name="explore" href="/explore" />
       </TabList>

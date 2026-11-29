@@ -5,14 +5,13 @@ import type { AgentConversation } from '@/db/agent-client';
 import { useTheme } from '@/hooks/use-theme';
 import { NavIcon } from './nav-icon';
 
-type SidebarAction = 'new' | 'project' | 'workbench' | 'notes' | 'memory' | 'profile';
+type SidebarAction = 'new' | 'project' | 'workbench' | 'notes' | 'profile';
 
 const shortcuts = [
   { action: 'new', title: '新对话', icon: 'square.and.pencil', fallback: '✎' },
   { action: 'project', title: '项目工作区', icon: 'folder', fallback: '▱' },
   { action: 'workbench', title: '工作台', icon: 'checklist', fallback: '☷' },
   { action: 'notes', title: '备忘录', icon: 'note.text', fallback: '▤' },
-  { action: 'memory', title: '长期记忆', icon: 'bookmark', fallback: '◇' },
 ] as const;
 
 export function ChatSidebar({ conversations, activeId, onSelect, onDelete, onAction, onClose, statusText, statusColor, workload, refreshing, onRefresh }: {
