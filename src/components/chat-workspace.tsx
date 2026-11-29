@@ -1,3 +1,4 @@
+import { HeaderAction, PageHeader } from '@/components/page-header';
 import * as Clipboard from 'expo-clipboard';
 import { type Href, useFocusEffect, usePathname, useRouter } from 'expo-router';
 import { ChatSidebar } from '@/components/chat-sidebar';
@@ -167,7 +168,9 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
   const [refreshing, setRefreshing] = useState(false);
 
   const [draftPrompt, setDraftPrompt] = useState('');
-  const [sending, setSending] = useState(false);
+  const [pendingTurn, setPendingTurn] = useState<{ id: string; conversationId: string | null; detail: string } | null>(null);
+  const [expandedProcess, setExpandedProcess] = useState<string | null>(null);
+  const sending = pendingTurn !== null;
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [pinnedProject, setPinnedProject] = useState<string | null>(null);
   const [projectPickerVisible, setProjectPickerVisible] = useState(false);
@@ -274,7 +277,10 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
 
       wsCleanupRef.current = connectAgentWebSocket(cfg, (event, payload) => {
         const data = (payload ?? {}) as Record<string, unknown>;
-        if (event === 'chat' || event === 'chat.message') {
+        if (event === 'chat.progress') {
+          const detail = data.text;
+          if (typeof detail === 'string') setPendingTurn(turn => turn && turn.id === data.request_id ? { ...turn, detail } : turn);
+        } else if (event === 'chat' || event === 'chat.message') {
           const msg = (data.message ?? data) as AgentChatMessage;
           if (msg?.id && msg?.text !== undefined) {
             if (
@@ -509,8 +515,9 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
 
     if (!overrideText) setDraftPrompt('');
     const outboundText = pinnedProject ? `[指定项目: ${pinnedProject}] ${text}` : text;
-    setSending(true);
-    const tempId = `temp-user-${Date.now()}`;
+    const originalConversation = activeConvIdRef.current;
+    const tempId = `temp-user-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    setPendingTurn({ id: tempId, conversationId: originalConversation, detail: '已发起请求，等待 Agent 回复。' });
     const optimisticMsg: AgentChatMessage = {
       id: tempId,
       role: 'user',
@@ -521,7 +528,9 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
     scrollToBottom(true);
 
     try {
-      const res = await sendAgentChat(config, outboundText, activeConvIdRef.current);
+      const res = await sendAgentChat(config, outboundText, originalConversation, tempId);
+      if (activeConvIdRef.current !== originalConversation && activeConvIdRef.current !== res.conversation_id) return;
+      setExpandedProcess(id => id === tempId ? res.agent_message.id : id);
       if (res.conversation_id && res.conversation_id !== activeConvIdRef.current) {
         activeConvIdRef.current = res.conversation_id;
         setActiveConvId(res.conversation_id);
@@ -554,10 +563,10 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
       scrollToBottom(true);
     } catch (e) {
       setMessages((prev) => prev.filter((m) => m.id !== tempId));
-      if (!overrideText) setDraftPrompt(text);
+      if (!overrideText && activeConvIdRef.current === originalConversation) setDraftPrompt(text);
       Alert.alert('发送失败', e instanceof Error ? e.message : '请检查网络或 Agent 服务状态');
     } finally {
-      setSending(false);
+      setPendingTurn(null);
     }
   };
 
@@ -705,14 +714,12 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
     ]);
   };
 
-  const isDark = theme.background === '#000000';
-  const canvasBg = isDark ? '#141414' : '#FFFFFF';
+  const canvasBg = theme.background;
   const surfaceBg = theme.backgroundElement;
   const surfaceBorder = theme.border;
-  const userBubbleBg = isDark ? '#303030' : '#F2F2F2';
-  const sendBg = theme.text;
-  const sendFg = theme.background;
-  const topPadding = Platform.OS === 'ios' ? insets.top : Math.max(insets.top, 8);
+  const userBubbleBg = theme.accentSoft;
+  const sendBg = theme.accent;
+  const sendFg = theme.onAccent;
   const [keyboardVisible, setKeyboardVisible] = useState(false);
 
   useEffect(() => {
@@ -840,25 +847,11 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
     <KeyboardAvoidingView
       style={[styles.flex, { backgroundColor: canvasBg }]}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <View style={[styles.flex, { paddingTop: topPadding }]}>
-        <View style={styles.topBar}>
-          <Pressable accessibilityRole="button" accessibilityLabel="打开侧栏" onPress={openDrawer} style={styles.iconCircleBtn}>
-            <View style={{ gap: 5 }}>
-              <View style={{ width: 20, height: 2, borderRadius: 1, backgroundColor: theme.text }} />
-              <View style={{ width: 13, height: 2, borderRadius: 1, backgroundColor: theme.text }} />
-            </View>
-          </Pressable>
-          <Pressable accessibilityRole="button" accessibilityLabel={`个人 Agent，${connectionLabel}`}
-            onPress={() => connState === 'online' ? setProjectPickerVisible(true) : openPairingModal()}
-            style={styles.modelPill}>
-            <Text style={[styles.modelPillText, { color: theme.text }]}>个人 Agent</Text>
-            {connState !== 'online' && <Text style={{ color: theme.textSecondary, fontSize: 12 }}>{connectionLabel}</Text>}
-            <NavIcon name="chevron.down" fallback="⌄" size={12} color={theme.textSecondary} />
-          </Pressable>
-          <Pressable accessibilityRole="button" accessibilityLabel="新对话" onPress={() => void handleNewChat()} style={styles.iconCircleBtn}>
-            <NavIcon name="square.and.pencil" fallback="✎" size={22} color={theme.text} />
-          </Pressable>
-        </View>
+      <View style={styles.flex}>
+        <PageHeader title="个人 Agent" subtitle={connectionLabel}
+          onTitlePress={() => connState === 'online' ? setProjectPickerVisible(true) : openPairingModal()}
+          leading={<HeaderAction label="打开侧栏" icon="sidebar.left" fallback="☰" onPress={openDrawer} />}
+          trailing={<HeaderAction label="新对话" icon="square.and.pencil" fallback="✎" onPress={() => void handleNewChat()} />} />
 
         {/* Pending Approvals Quick Banner */}
         {pendingApprovalsCount > 0 && connState === 'online' ? (
@@ -1004,6 +997,8 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
                   <View key={msg.id} style={styles.assistantTurn}>
                     {routeTag && <Text style={[styles.routePillText, { color: theme.textSecondary }]}>{routeTag}</Text>}
 
+                    {!!msg.process_summary && <TurnProcess detail={msg.process_summary} expanded={expandedProcess === msg.id}
+                      onToggle={() => setExpandedProcess(id => id === msg.id ? null : msg.id)} />}
                     {msg.text ? <ChatMarkdown content={msg.text} /> : null}
 
                     {/* Linked Task Status Card */}
@@ -1083,13 +1078,9 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
               })
             )}
 
-            {sending ? (
-              <View style={styles.thinkingRow}>
-                <ActivityIndicator size="small" color={theme.accent} />
-                <Text style={[styles.thinkingText, { color: theme.textSecondary }]}>
-                  正在思考…
-                </Text>
-              </View>
+            {pendingTurn && pendingTurn.conversationId === activeConvId ? (
+              <TurnProcess pending detail={pendingTurn.detail} expanded={expandedProcess === pendingTurn.id}
+                onToggle={() => setExpandedProcess(id => id === pendingTurn.id ? null : pendingTurn.id)} />
             ) : null}
           </View>
         </ScrollView>
@@ -1106,7 +1097,7 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
               style={[styles.addButton, { backgroundColor: userBubbleBg }]}>
               <NavIcon name="plus" fallback="＋" size={20} color={theme.text} />
             </Pressable>
-            <View style={[styles.composerPill, { backgroundColor: userBubbleBg }]}>
+            <View style={[styles.composerPill, { backgroundColor: surfaceBg, borderColor: surfaceBorder, borderWidth: StyleSheet.hairlineWidth }]}>
               <TextInput value={draftPrompt} onChangeText={setDraftPrompt} accessibilityLabel="输入消息"
                 placeholder="发送消息" placeholderTextColor={theme.textSecondary} multiline editable={!sending}
                 style={[styles.composerInput, { color: theme.text }]} />
@@ -1131,7 +1122,7 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
 
   return (
     <View style={styles.flex}>
-      <View {...edgePanResponder.panHandlers} style={[styles.flex, { touchAction: 'pan-y' }]}
+      <View {...edgePanResponder.panHandlers} style={styles.flex}
         accessibilityElementsHidden={drawerVisible} importantForAccessibility={drawerVisible ? 'no-hide-descendants' : 'auto'}>
         <ChatPageContext.Provider value={{ content: chatPage, onFocus: onChatFocus }}>
           {children}
@@ -1288,7 +1279,7 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
                                   <Text
                                     style={[
                                       styles.approvalBtnText,
-                                      { color: isDeny ? theme.danger : '#FFFFFF' },
+                                      { color: isDeny ? theme.danger : theme.onAccent },
                                     ]}>
                                     {choice === 'allow' ? '允许执行' : choice === 'deny' ? '拒绝' : choice}
                                   </Text>
@@ -1572,38 +1563,26 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
   );
 }
 
+function TurnProcess({ detail, expanded, onToggle, pending = false }: {
+  detail: string; expanded: boolean; onToggle: () => void; pending?: boolean;
+}) {
+  const theme = useTheme();
+  const label = pending ? '正在处理 · 查看过程' : '处理过程';
+  return <View>
+    <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ expanded }} aria-expanded={expanded}
+      onPress={onToggle} style={styles.thinkingRow}>
+      {pending && <ActivityIndicator size="small" color={theme.accent} />}
+      <Text style={[styles.thinkingText, { color: theme.textSecondary }]}>{label}</Text>
+      <NavIcon name={expanded ? 'chevron.up' : 'chevron.down'} fallback={expanded ? '⌃' : '⌄'} size={12} color={theme.textSecondary} />
+    </Pressable>
+    {expanded && <Text selectable accessibilityLiveRegion="polite" style={[styles.processDetail, { color: theme.textSecondary, borderColor: theme.border }]}>
+      {detail}
+    </Text>}
+  </View>;
+}
+
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  topBar: {
-    height: 52,
-    paddingHorizontal: Spacing.three,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-
-  },
-  iconCircleBtn: {
-    width: 44,
-    height: 44,
-    borderRadius: 19,
-    alignItems: 'center',
-    justifyContent: 'center',
-    position: 'relative',
-  },
-  modelPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 999,
-    maxWidth: '64%',
-  },
-  modelPillText: {
-    fontSize: 18,
-    fontWeight: '600',
-    flexShrink: 1,
-  },
   alertBanner: {
     paddingHorizontal: Spacing.three,
     paddingVertical: 8,
@@ -1714,7 +1693,9 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 17,
   },
+  processDetail: { borderLeftWidth: 2, paddingHorizontal: 12, marginVertical: 6, fontSize: 14, lineHeight: 21 },
   thinkingRow: {
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
@@ -1722,7 +1703,7 @@ const styles = StyleSheet.create({
   },
   thinkingText: {
     fontSize: 14,
-    fontStyle: 'italic',
+    fontWeight: '500',
   },
   assistantFooter: {
     flexDirection: 'row',
@@ -1835,7 +1816,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     lineHeight: 18,
   },
-  drawerPanel: { paddingHorizontal: 14, touchAction: 'pan-y' },
+  drawerPanel: { paddingHorizontal: 14 },
   pickerSub: {
     fontSize: 12,
     lineHeight: 17,
