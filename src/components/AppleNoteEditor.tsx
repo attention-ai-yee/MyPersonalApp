@@ -21,6 +21,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { NOTE_TAGS, type NoteItem, type NoteTag } from '@/db/database';
+import { noteAttachment } from '@/db/note-files';
 import { useTheme } from '@/hooks/use-theme';
 
 export type NoteBlockType = 'body' | 'h1' | 'h2' | 'todo' | 'bullet' | 'quote' | 'image';
@@ -715,6 +716,19 @@ export function AppleNoteEditor({
 
         {/* WYSIWYG Blocks */}
         {blocks.map((blk) => {
+          const attachment = blk.type === 'body' && noteAttachment(blk.text);
+          if (attachment) return (
+            <View key={blk.id} style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 8 }}>
+              <Pressable style={{ flex: 1 }} accessibilityRole="button" onPress={() => {
+                void attachment.file.preview({ title: attachment.name }).catch(() => Alert.alert('无法预览此附件'));
+              }}>
+                <Text style={{ color: theme.accent }}>📎 {attachment.name}</Text>
+              </Pressable>
+              <Pressable accessibilityLabel="移除附件" onPress={() => removeBlock(blk.id)} hitSlop={8}>
+                <Text style={{ color: theme.textSecondary }}>移除</Text>
+              </Pressable>
+            </View>
+          );
           if (blk.type === 'image' && blk.uri) {
             return (
               <View key={blk.id} style={styles.imageBlockWrap}>

@@ -30,18 +30,31 @@ export async function pickChatFiles(kind: AttachmentKind): Promise<DraftFile[]> 
 
 export async function uploadChatFile(cfg: BridgeConfig, file: DraftFile): Promise<string> {
   if (file.uploadedId) return file.uploadedId;
-  const form = new FormData();
-  if (file.file) form.append('file', file.file, file.name);
-  else form.append('file', { uri: file.uri, name: file.name, type: file.type } as unknown as Blob);
+  const url = cfg.url.replace(/\/+$/, '') + '/api/files';
+  const headers = { Authorization: 'Bearer ' + cfg.token, 'ngrok-skip-browser-warning': 'true' };
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 120000);
   try {
-    const response = await fetch(cfg.url.replace(/\/+$/, '') + '/api/files', {
-      method: 'POST', headers: { Authorization: 'Bearer ' + cfg.token, 'ngrok-skip-browser-warning': 'true' },
-      body: form, signal: controller.signal,
-    });
-    if (!response.ok) throw new Error('附件上传失败：' + file.name + '（HTTP ' + response.status + '）');
-    const result = await response.json();
+    let status: number;
+    let body: string;
+    if (file.file) {
+      const form = new FormData();
+      form.append('file', file.file, file.name);
+      const response = await fetch(url, { method: 'POST', headers, body: form, signal: controller.signal });
+      status = response.status;
+      body = await response.text();
+    } else {
+      if (!file.uri) throw new Error('无法读取附件，请重新选择：' + file.name);
+      const fs = require('expo-file-system') as typeof import('expo-file-system');
+      const response = await new fs.File(file.uri).upload(url, {
+        httpMethod: 'POST', uploadType: fs.UploadType.MULTIPART, fieldName: 'file',
+        mimeType: file.type, parameters: { display_name: file.name }, headers, signal: controller.signal,
+      });
+      status = response.status;
+      body = response.body;
+    }
+    if (status < 200 || status >= 300) throw new Error('附件上传失败：' + file.name + '（HTTP ' + status + '）');
+    const result = JSON.parse(body);
     if (!result.file?.id) throw new Error('Agent 未确认收到附件：' + file.name);
     file.uploadedId = result.file.id;
     return result.file.id;

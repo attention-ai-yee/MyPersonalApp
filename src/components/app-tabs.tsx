@@ -13,6 +13,8 @@ export default function AppTabs() {
       <TabSlot style={styles.tabSlot} />
       <TabList style={styles.hiddenTabList}>
         <TabTrigger name="index" href="/" />
+        <TabTrigger name="task-notification" href={'/task-notification' as Href} />
+        <TabTrigger name="incoming-share" href={'/incoming-share' as Href} />
         <TabTrigger name="workbench" href={'/workbench' as Href} />
         <TabTrigger name="notes" href="/notes" />
         <TabTrigger name="agent-activity" href={'/agent-activity' as Href} style={{ display: 'none' }} />

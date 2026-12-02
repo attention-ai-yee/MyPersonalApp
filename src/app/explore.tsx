@@ -6,6 +6,7 @@ import { type Href, useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
 import {
   KeyboardAvoidingView,
+  Linking,
   Modal,
   Platform,
   Pressable,
@@ -285,6 +286,14 @@ export default function MeScreen() {
               <Text style={[styles.menuArrow, { color: theme.textSecondary }]}>›</Text>
             </Pressable>
 
+            <Pressable style={styles.menuRow} onPress={() => {
+              if (!bridgeCfg?.url) { setStatusMessage({kind:'info', text:'请先连接个人 Agent'}); return; }
+              void Linking.openURL(bridgeCfg.url.replace(/\/+$/, '') + '/?view=workbench').catch(() =>
+                setStatusMessage({kind:'error', text:'无法打开通知工作台'}));
+            }}>
+              <Text style={[styles.menuTitle, { color: theme.text }]}>任务通知</Text>
+              <Text style={[styles.menuSub, { color: theme.textSecondary }]}>在主屏幕工作台开启 ›</Text>
+            </Pressable>
             <Pressable
               onPress={() => setSettingsVisible(true)}
               style={({ pressed }) => [

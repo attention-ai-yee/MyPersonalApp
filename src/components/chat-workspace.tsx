@@ -137,7 +137,13 @@ function routeLabel(route?: string | null): string | null {
   }
 }
 
-const ChatPageContext = createContext<{ content: ReactNode; onFocus: () => void; sendNote: (text: string) => boolean; openTaskChat: (id: string, sent?: boolean) => void } | null>(null);
+const ChatPageContext = createContext<{ content: ReactNode; onFocus: () => void; sendNote: (text: string) => boolean; sendShared: (text: string, files: DraftFile[]) => Promise<boolean>; openTaskChat: (id: string, sent?: boolean) => void } | null>(null);
+
+export function useSendShared() {
+  const page = useContext(ChatPageContext);
+  if (!page) throw new Error('Sharing requires ChatWorkspace');
+  return page.sendShared;
+}
 
 export function useOpenTaskChat() {
   const page = useContext(ChatPageContext);
@@ -164,6 +170,7 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
   const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
+  const followingReply = useRef(true);
   const wsCleanupRef = useRef<(() => void) | null>(null);
   const detailTaskIdRef = useRef<string | null>(null);
   const activeConvIdRef = useRef<string | null>(null);
@@ -203,7 +210,7 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
   const [fileError, setFileError] = useState<{ owner: string; text: string } | null>(null);
   const draftOwner = JSON.stringify([config.url, config.token, activeConvId]);
   const draftFiles = fileDraft?.owner === draftOwner ? fileDraft.items : [];
-  const [pendingTurn, setPendingTurn] = useState<{ id: string; conversationId: string | null; detail: string } | null>(null);
+  const [pendingTurn, setPendingTurn] = useState<{ id: string; conversationId: string | null; detail: string; preview?: string; delivered?: boolean } | null>(null);
   const [expandedProcess, setExpandedProcess] = useState<string | null>(null);
   const sending = pendingTurn !== null;
   const sendInFlight = useRef(false);
@@ -351,9 +358,16 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
         } else if (event === 'chat.progress') {
           const detail = data.text;
           if (typeof detail === 'string') setPendingTurn(turn => turn && turn.id === data.request_id ? { ...turn, detail } : turn);
+        } else if (event === 'chat.preview') {
+          const previewText = data.text;
+          if (typeof previewText === 'string') setPendingTurn(turn =>
+            turn && turn.id === data.request_id ? { ...turn, preview: previewText } : turn);
         } else if (event === 'chat' || event === 'chat.message') {
           const msg = (data.message ?? data) as AgentChatMessage;
           if (msg?.id && msg?.text !== undefined) {
+            if (msg.role === 'agent' && data.request_id) {
+              setPendingTurn(turn => turn && turn.id === data.request_id ? { ...turn, delivered: true } : turn);
+            }
             if (msg.role === 'user' && noteRequest.current && data.request_id === noteRequest.current) {
               noteRequest.current = null;
               showReceipt();
@@ -593,19 +607,20 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
     }
   };
 
-  const handleSend = async (overrideText?: string, fromNote = false) => {
-    const files = overrideText === undefined ? draftFiles : [];
+  const handleSend = async (overrideText?: string, fromNote = false, sharedFiles?: DraftFile[]) => {
+    const files = sharedFiles ?? (overrideText === undefined ? draftFiles : []);
     const originalText = (overrideText ?? draftPrompt).trim();
     const text = originalText || (files.length ? '请查看附件。' : '');
-    if (!text || sendInFlight.current) return;
+    if (!text || sendInFlight.current) return false;
     if (!config.url || !config.token || connState !== 'online') {
       openPairingModal();
-      return;
+      return false;
     }
 
     sendInFlight.current = true;
+    followingReply.current = true;
     setFileError(null);
-    if (!overrideText) setDraftPrompt('');
+    if (overrideText === undefined) setDraftPrompt('');
     const outboundText = pinnedProject ? `[指定项目: ${pinnedProject}] ${text}` : text;
     const originalConversation = activeConvIdRef.current;
     const tempId = `temp-user-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -631,7 +646,7 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
       if (files.length) setFileDraft(prev => prev?.owner === draftOwner
         ? { ...prev, items: prev.items.filter(f => !files.includes(f)) } : prev);
       if (noteRequest.current === tempId) { noteRequest.current = null; showReceipt(); }
-      if (activeConvIdRef.current !== originalConversation && activeConvIdRef.current !== res.conversation_id) return;
+      if (activeConvIdRef.current !== originalConversation && activeConvIdRef.current !== res.conversation_id) return true;
       setExpandedProcess(id => id === tempId ? res.agent_message.id : id);
       if (res.conversation_id && res.conversation_id !== activeConvIdRef.current) {
         activeConvIdRef.current = res.conversation_id;
@@ -664,12 +679,14 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
         .then(setStatus)
         .catch(() => undefined);
       scrollToBottom(true);
+      return true;
     } catch (e) {
       setMessages((prev) => prev.filter((m) => m.id !== tempId));
       if (!overrideText && activeConvIdRef.current === originalConversation) setDraftPrompt(originalText);
       const reason = e instanceof Error ? e.message : '请检查网络或 Agent 服务状态';
-      if (files.length) setFileError({ owner: draftOwner, text: '发送失败：' + reason });
+      if (files.length && !sharedFiles) setFileError({ owner: draftOwner, text: '发送失败：' + reason });
       else Alert.alert('发送失败', reason);
+      return false;
     } finally {
       if (noteRequest.current === tempId) noteRequest.current = null;
       sendInFlight.current = false;
@@ -1003,6 +1020,13 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
         {/* Chat Canvas */}
         <ScrollView
           ref={scrollRef}
+          scrollEventThrottle={100}
+          onScroll={({ nativeEvent }) => {
+            followingReply.current = nativeEvent.contentSize.height - nativeEvent.contentOffset.y - nativeEvent.layoutMeasurement.height < 80;
+          }}
+          onContentSizeChange={() => {
+            if (pendingTurn?.preview && followingReply.current) scrollRef.current?.scrollToEnd({ animated: false });
+          }}
           style={styles.flex}
           keyboardDismissMode="interactive"
           keyboardShouldPersistTaps="handled"
@@ -1221,9 +1245,12 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
               })
             )}
 
-            {pendingTurn && pendingTurn.conversationId === activeConvId ? (
-              <TurnProcess pending detail={pendingTurn.detail} expanded={expandedProcess === pendingTurn.id}
-                onToggle={() => setExpandedProcess(id => id === pendingTurn.id ? null : pendingTurn.id)} />
+            {pendingTurn && !pendingTurn.delivered && pendingTurn.conversationId === activeConvId ? (
+              <View>
+                <TurnProcess pending detail={pendingTurn.detail} expanded={expandedProcess === pendingTurn.id}
+                  onToggle={() => setExpandedProcess(id => id === pendingTurn.id ? null : pendingTurn.id)} />
+                {pendingTurn.preview ? <Text selectable style={{ color: theme.text, fontSize: 16, lineHeight: 24 }}>{pendingTurn.preview}</Text> : null}
+              </View>
             ) : null}
           </View>
         </ScrollView>
@@ -1271,7 +1298,8 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
     <View style={styles.flex}>
       <View {...edgePanResponder.panHandlers} style={styles.flex}
         accessibilityElementsHidden={drawerVisible} importantForAccessibility={drawerVisible ? 'no-hide-descendants' : 'auto'}>
-        <ChatPageContext.Provider value={{ content: chatPage, onFocus: onChatFocus, sendNote, openTaskChat }}>
+        <ChatPageContext.Provider value={{ content: chatPage, onFocus: onChatFocus, sendNote, openTaskChat,
+          sendShared: (text, files) => handleSend(text, true, files) }}>
           {children}
         </ChatPageContext.Provider>
       </View>
