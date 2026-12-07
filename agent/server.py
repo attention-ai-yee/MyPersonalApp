@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import io
 import json
@@ -15,12 +16,13 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import yaml
-from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
 from agent.brain import AgyBrain
+from agent import task_push
 from agent.config import AGENT_DIR, DB_FILE, FILES_DIR, PROJECT_ROOT, load_config, save_config_values
 from agent.core import AgentCore
 from agent.db import AgentDB
@@ -40,9 +42,12 @@ planner = DailyPlanner()
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     await core.start()
+    sender = asyncio.create_task(task_push.run_sender(db))
     try:
         yield
     finally:
+        sender.cancel()
+        await asyncio.gather(sender, return_exceptions=True)
         await core.stop()
 
 
@@ -115,6 +120,17 @@ async def serve_manifest():
 @app.get("/health")
 async def health():
     return {"ok": True, "service": "personal-agent", "version": "0.4.0"}
+
+
+@app.get("/task-notifications.js")
+async def push_worker():
+    return FileResponse(WEB_DIR / "task-notifications.js", media_type="application/javascript",
+                        headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/api/push/key")
+async def push_key(_client: str = Depends(require_auth)):
+    return {"key": task_push.public_key()}
 
 
 # --- Section 9.1 REST Endpoints ---
@@ -348,9 +364,9 @@ async def api_feed(cursor: Optional[str] = None, limit: int = 50, _client: str =
 
 
 @app.post("/api/files")
-async def api_upload_file(file: UploadFile = File(...), client: str = Depends(require_auth)):
+async def api_upload_file(file: UploadFile = File(...), display_name: Optional[str] = Form(None), client: str = Depends(require_auth)):
     FILES_DIR.mkdir(parents=True, exist_ok=True)
-    safe_name = Path(file.filename or "upload.bin").name
+    safe_name = Path(display_name or file.filename or "upload.bin").name or "upload.bin"
     extension = Path(safe_name).suffix[:16]
     dest = FILES_DIR / (uuid.uuid4().hex + (extension if extension[1:].isalnum() else ""))
     size = 0
@@ -402,9 +418,17 @@ def api_thumbnail(file_id: str, _client: str = Depends(require_auth)):
 @app.post("/api/push/subscribe")
 async def api_push_subscribe(request: Request, _client: str = Depends(require_auth)):
     body = await request.json()
-    endpoint = str(body.get("endpoint") or "manual")
+    if not task_push.valid_subscription(body):
+        raise HTTPException(status_code=422, detail="无效的浏览器推送订阅")
+    endpoint = body["endpoint"]
     rec = db.save_push_subscription(endpoint, body)
     return {"ok": True, "subscription": rec}
+
+
+@app.delete("/api/push/subscribe")
+async def remove_push(request: Request, _client: str = Depends(require_auth)):
+    db.remove_push(str((await request.json()).get("endpoint") or ""))
+    return {"ok": True}
 
 
 @app.post("/api/panic")

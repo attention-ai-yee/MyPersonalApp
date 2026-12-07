@@ -31,3 +31,9 @@ cloudflared tunnel --url http://127.0.0.1:8787 --no-autoupdate
 1. GitHub 仓库 → **Actions** → **Build unsigned iOS IPA** → **Run workflow**
 2. 构建成功后下载 `ios-unsigned` artifact 解压取得 `MyPersonalApp.ipa`
 3. 使用 Windows 版 [Sideloadly](https://sideloadly.io/) 签名安装，并在 iPhone 信任开发者与开启开发者模式
+
+## 锁屏任务通知与系统分享
+
+- FastAPI Agent 的 Web Push 依赖可用 `python -m pip install -r agent/requirements-push.txt` 安装。首次启动会在本机 `agent/data` 生成 VAPID 密钥。迁移服务时一起保留数据目录和密钥，已订阅设备才能继续收件。
+- 在 iOS 16.4 或更高版本中，用 Safari 打开 HTTPS 工作台并添加到主屏幕。从主屏幕打开，粘贴 App「我的 → 复制当前配对 JSON」的内容登录，在「工作台」开启任务通知。点通知进入对应任务，可以审批、补充要求，或打开 App 对话。
+- Build 4 的 iOS 分享扩展接受网页、文字、图片和文件。系统分享菜单中选择 MyPersonalApp 后可「存为笔记」或「交给 Agent」。签名需保留 Share Extension，并为主应用和扩展配置相同的 App Group。原有 Build 3 继续使用 runtime 1.0.0，Build 4 使用 1.1.0。

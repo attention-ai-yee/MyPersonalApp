@@ -116,6 +116,11 @@ class AgentDB:
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_chat_at ON chat_messages(at DESC);
+                CREATE TABLE IF NOT EXISTS push_deliveries (
+                    event_id TEXT NOT NULL, subscription_id TEXT NOT NULL REFERENCES push_subscriptions(id) ON DELETE CASCADE,
+                    payload TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_try INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY(event_id,subscription_id)
+                );
                 CREATE INDEX IF NOT EXISTS idx_tasks_updated ON tasks(updated_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_steps_task ON task_steps(task_id, seq);
                 CREATE INDEX IF NOT EXISTS idx_feed_at ON feed(at DESC);
@@ -332,6 +337,9 @@ class AgentDB:
                 (msg["id"], role, text, route_action, task_id, conversation_id, now, process_summary,
                  json.dumps(attachments, ensure_ascii=False) if attachments else None),
             )
+            if role == "agent" and task_id and route_action in {"task_completed", "task_failed", "waiting_approval"}:
+                title, _, body = text.partition("\n")
+                self._queue_push(msg["id"], title, body, task_id, conversation_id)
             if conversation_id:
                 self._conn.execute(
                     "UPDATE conversations SET updated_at = ? WHERE id = ?",
@@ -564,6 +572,8 @@ class AgentDB:
                     item["resolved_at"],
                 ),
             )
+            if not task_id:
+                self._queue_push(item["id"], "Agent 需要你确认", detail, None, None)
             self._conn.commit()
         return item
 
@@ -685,10 +695,39 @@ class AgentDB:
         pid = f"push_{uuid.uuid4().hex[:10]}"
         now = utc_now()
         with self._lock:
-            self._conn.execute("DELETE FROM push_subscriptions WHERE endpoint = ?", (endpoint,))
+            existing = self._conn.execute("SELECT id FROM push_subscriptions WHERE endpoint = ?", (endpoint,)).fetchone()
+            if existing:
+                self._conn.execute("UPDATE push_subscriptions SET subscription_json = ? WHERE id = ?", (json.dumps(subscription), existing["id"]))
+                self._conn.commit()
+                return {"id": existing["id"]}
             self._conn.execute(
                 "INSERT INTO push_subscriptions (id, endpoint, subscription_json, created_at) VALUES (?, ?, ?, ?)",
                 (pid, endpoint, json.dumps(subscription), now),
             )
             self._conn.commit()
         return {"id": pid, "endpoint": endpoint, "created_at": now}
+
+    def _queue_push(self, event_id, title, body, task_id, conversation_id):
+        payload = json.dumps({"id": event_id, "title": title[:100], "body": body.strip()[:180],
+                              "task": task_id, "conversation": conversation_id}, ensure_ascii=False)
+        self._conn.execute("INSERT OR IGNORE INTO push_deliveries(event_id,subscription_id,payload) "
+                           "SELECT ?,id,? FROM push_subscriptions", (event_id, payload))
+
+    def due_push(self):
+        with self._lock:
+            return self._rows_to_dicts(self._conn.execute(
+                "SELECT d.*,s.subscription_json FROM push_deliveries d JOIN push_subscriptions s "
+                "ON s.id=d.subscription_id WHERE next_try<=unixepoch() ORDER BY next_try,d.rowid LIMIT 12").fetchall())
+
+    def finish_push(self, row, *, retry=False):
+        with self._lock, self._conn:
+            key = (row["event_id"], row["subscription_id"])
+            if retry and row["attempts"] < 6:
+                self._conn.execute("UPDATE push_deliveries SET attempts=attempts+1,next_try=unixepoch()+? "
+                                   "WHERE event_id=? AND subscription_id=?", (15 * 2**row["attempts"], *key))
+            else:
+                self._conn.execute("DELETE FROM push_deliveries WHERE event_id=? AND subscription_id=?", key)
+
+    def remove_push(self, endpoint):
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM push_subscriptions WHERE endpoint=?", (endpoint,))

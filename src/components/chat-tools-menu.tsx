@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Image, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import type { AgentNode } from '@/components/chat-sidebar';
 import { NavIcon } from '@/components/nav-icon';
 import { listAgentModels, updateAgentConfig, type AgentModel, type AgentStatus } from '@/db/agent-client';
 import type { BridgeConfig } from '@/db/bridge-client';
@@ -46,9 +47,10 @@ export function shortModelLabel(label: string) {
 
 export type ChatPanel = 'tools' | 'models' | null;
 
-export function ChatToolsMenu({ config, current, onSaved, onPick, panel, setPanel }: {
+export function ChatToolsMenu({ config, current, onSaved, onPick, panel, setPanel, activeNode = 'cloud', onSwitchNode }: {
   config: BridgeConfig; current: string; onSaved: (status: AgentStatus) => void; onPick: (kind: AttachmentKind) => void;
   panel: ChatPanel; setPanel: (panel: ChatPanel) => void;
+  activeNode?: AgentNode; onSwitchNode?: (node: AgentNode) => void;
 }) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
@@ -130,11 +132,45 @@ export function ChatToolsMenu({ config, current, onSaved, onPick, panel, setPane
       <KeyboardAvoidingView style={styles.backdrop} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <View style={[styles.sheet, { backgroundColor: theme.backgroundElement, paddingBottom: Math.max(insets.bottom, 16) }]}>
           <View style={styles.heading}>
-            <Text accessibilityRole="header" style={{ fontSize: 18, fontWeight: '700', color: theme.text }}>{showModels ? '选择模型' : '聊天工具'}</Text>
+            <Text accessibilityRole="header" style={{ fontSize: 18, fontWeight: '700', color: theme.text }}>{showModels ? '选择节点与模型' : '聊天工具'}</Text>
             <Pressable accessibilityRole="button" disabled={!!saving} onPress={close} hitSlop={8}>
               <Text style={{ color: theme.accent }}>关闭</Text>
             </Pressable>
           </View>
+          {showModels && onSwitchNode && (
+            <View style={[styles.nodeTrack, { backgroundColor: theme.backgroundSelected }]}>
+              {([
+                { key: 'cloud' as const, label: '☁️ 云端 IanBot' },
+                { key: 'pc' as const, label: '🖥 电脑 agy' },
+              ]).map((opt) => {
+                const selected = activeNode === opt.key;
+                return (
+                  <Pressable
+                    key={opt.key}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected }}
+                    onPress={() => {
+                      setPanel(null);
+                      onSwitchNode(opt.key);
+                    }}
+                    style={[
+                      styles.nodePill,
+                      selected ? { backgroundColor: theme.backgroundElement } : undefined,
+                    ]}>
+                    <Text
+                      numberOfLines={1}
+                      style={{
+                        fontSize: 13.5,
+                        color: selected ? theme.accent : theme.textSecondary,
+                        fontWeight: selected ? '700' : '500',
+                      }}>
+                      {opt.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          )}
           {!showModels ? <View>
             {([
               ['照片', 'photo', '▧', () => pick('photo')],
@@ -183,6 +219,8 @@ const styles = StyleSheet.create({
   backdrop: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.48)' },
   sheet: { maxHeight: '80%', padding: 16, gap: 12, borderTopLeftRadius: 24, borderTopRightRadius: 24 },
   heading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
+  nodeTrack: { flexDirection: 'row', borderRadius: 12, padding: 3, gap: 3 },
+  nodePill: { flex: 1, minHeight: 36, borderRadius: 9, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 8 },
   search: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10 },
   option: { minHeight: 46, borderBottomWidth: StyleSheet.hairlineWidth, flexDirection: 'row', alignItems: 'center', gap: 8 },
 });

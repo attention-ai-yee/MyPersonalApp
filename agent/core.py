@@ -99,6 +99,7 @@ class AgentCore:
             self.workers.append(asyncio.create_task(self._worker_loop(i)))
 
     async def stop(self) -> None:
+        await self.brain.close()
         for w in self.workers:
             w.cancel()
         for pid in list(self.active_pids.values()):
@@ -274,6 +275,11 @@ class AgentCore:
                     "request_id": request_id, "conversation_id": conv_id, "text": "\n".join(activity),
                 })
 
+        async def preview(text: str) -> None:
+            await self.hub.broadcast("chat.preview", {
+                "request_id": request_id, "conversation_id": conv_id, "text": text,
+            })
+
         try:
             memory = self.read_memory()
             profile = f"当前用户的名字是 {self.config.user_name}。\n"
@@ -288,6 +294,7 @@ class AgentCore:
                 message=clean,
                 conversation_id=main_conv.get("agy_conversation_id"),
                 on_step=report,
+                on_reply=preview if request_id else None,
             )
             self._main_turn_count += 1
             if decision.conversation_id:
@@ -300,7 +307,7 @@ class AgentCore:
                 route_action="reply",
                 conversation_id=conv_id,
             )
-            await self.hub.broadcast("chat.message", agent_msg)
+            await self.hub.broadcast("chat.message", {**agent_msg, "request_id": request_id})
             self.db.add_audit(client, "chat", clean[:120], f"error:{exc}")
             return {"ok": True, "conversation_id": conv_id, "user_message": user_msg, "agent_message": agent_msg, "task": None}
 
@@ -386,7 +393,7 @@ class AgentCore:
             conversation_id=conv_id,
             process_summary="\n".join(activity),
         )
-        await self.hub.broadcast("chat.message", agent_msg)
+        await self.hub.broadcast("chat.message", {**agent_msg, "request_id": request_id})
         self.db.add_audit(client, f"chat.{route_action}", clean[:120], "ok")
         return {
             "ok": True,

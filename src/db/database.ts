@@ -533,15 +533,15 @@ export async function exportBackupPayload(appVersion: string): Promise<BackupPay
     schemaVersion: stats.schemaVersion,
     appVersion,
     exportedAt: new Date().toISOString(),
-    notes: notes.map((n) => ({
+    notes: await Promise.all(notes.map(async (n) => ({
       title: n.title,
-      content: n.content,
+      content: Platform.OS === 'web' ? n.content : await (await import('./note-files')).exportNoteFiles(n.content),
       tag: n.tag,
       pinned: n.pinned,
       completedAt: n.completedAt,
       createdAt: n.createdAt,
       updatedAt: n.updatedAt,
-    })),
+    }))),
     acceptanceChecks: checks.map((c) => ({
       id: c.id,
       checked: c.checked,
@@ -616,6 +616,8 @@ export async function importBackupPayload(
   }
 
   const db = await getNativeDb();
+  const createdFiles: import('expo-file-system').File[] = [];
+  const { importNoteFiles } = await import('./note-files');
   await db.withTransactionAsync(async () => {
     if (mode === 'replace') {
       await db.runAsync('DELETE FROM notes');
@@ -626,7 +628,7 @@ export async function importBackupPayload(
         'INSERT INTO notes (title, content, tag, pinned, completed_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
         [
           note.title,
-          note.content,
+          await importNoteFiles(note.content, createdFiles),
           note.tag,
           note.pinned ? 1 : 0,
           note.completedAt,
@@ -642,6 +644,9 @@ export async function importBackupPayload(
         [check.checked ? 1 : 0, check.updatedAt || now, check.id]
       );
     }
+  }).catch((err: unknown) => {
+    for (const file of createdFiles) if (file.exists) file.delete();
+    throw err;
   });
 
   return { importedNotes: validNotes.length, importedChecks: validChecks.length };

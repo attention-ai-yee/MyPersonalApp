@@ -41,6 +41,18 @@ function parseNoteArg(argv) {
   return '';
 }
 
+function parseRuntimeArg(argv) {
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--runtime' && typeof argv[i + 1] === 'string') {
+      return argv[i + 1].trim();
+    }
+    if (argv[i].startsWith('--runtime=')) {
+      return argv[i].slice(10).trim();
+    }
+  }
+  return '';
+}
+
 function runCmd(cmd, args) {
   const res = spawnSync(cmd, args, {
     cwd: PROJECT_ROOT,
@@ -66,10 +78,11 @@ function hashFile(filePath) {
 }
 
 function main() {
-  const note = parseNoteArg(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  const note = parseNoteArg(argv);
   const appJson = JSON.parse(fs.readFileSync(APP_JSON_PATH, 'utf8'));
   const expoCfg = appJson.expo || {};
-  const runtimeVersion = String(expoCfg.runtimeVersion || '1.0.0').trim();
+  const runtimeVersion = parseRuntimeArg(argv) || String(expoCfg.runtimeVersion || '1.0.0').trim();
   const targetDir = path.join(OTA_ROOT, runtimeVersion, 'ios');
 
   console.log('[ota:publish] 1/3 TypeScript check (npx tsc --noEmit)...');

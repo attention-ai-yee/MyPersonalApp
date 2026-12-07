@@ -39,6 +39,7 @@
     .msg { padding: 10px 14px; border-radius: 16px; max-width: 86%; line-height: 1.5; font-size: 15px; white-space: pre-wrap; word-break: break-word; }
     .msg.user { align-self: flex-end; background: #2a2a32; border-bottom-right-radius: 4px; }
     .msg.agent { align-self: flex-start; background: transparent; padding-left: 2px; max-width: 100%; }
+    .msg a { color: #79baff; }
     .composer { position: fixed; bottom: 0; left: 0; right: 0; background: rgba(13,13,15,0.94); border-top: 1px solid var(--border); padding: 10px 14px calc(10px + env(safe-area-inset-bottom)); }
     .composer-inner { max-width: 780px; margin: 0 auto; display: flex; gap: 8px; align-items: flex-end; }
     textarea, input { width: 100%; background: var(--card); color: var(--text); border: 1px solid var(--border); border-radius: 14px; padding: 10px 12px; font-size: 15px; font-family: inherit; }
@@ -65,14 +66,21 @@
   <main>
     <div id="authCard" class="card hidden">
       <div class="title">连接个人 Agent</div>
-      <div class="sub">输入服务端配对 Token（保存在本地浏览器，不上传第三方）。</div>
+      <div class="sub">粘贴 App「我的 → 复制当前配对 JSON」的内容，或输入配对 Token。</div>
       <input id="tokenInput" type="password" placeholder="agent_..." />
       <button class="btn" onclick="saveToken()">连接工作台</button>
     </div>
 
-    <section id="view-chat" class="msg-list"></section>
+    <section id="view-chat" class="msg-list">
+      <div id="chat-history" class="msg-list"></div>
+      <div id="chat-previews" class="msg-list"></div>
+    </section>
 
     <section id="view-workbench" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
+      <div class="card">
+        <button class="btn sec" id="notifyBtn" disabled onclick="toggleNotifications()">开启任务通知</button>
+        <span id="notifyStatus" class="sub"></span>
+      </div>
       <div class="card">
         <div class="row"><span class="title">待你处理</span><span id="aprCount" class="pill">0</span></div>
         <div id="approvalsBox" class="sub">暂无待处理项</div>
@@ -99,6 +107,8 @@
       <div id="tdMeta" class="sub"></div>
       <div id="tdSteps"></div>
       <div id="tdResult" class="sub"></div>
+      <div id="tdApprovals"></div>
+      <a id="tdApp" hidden>在 App 中打开对话</a>
       <div class="row">
         <input id="tdFollowup" placeholder="给这个任务补充要求..." />
         <button class="btn" onclick="sendFollowup()">发送</button>
@@ -122,6 +132,53 @@ let CURRENT_VIEW = 'chat';
 let CURRENT_TASK_ID = null;
 let STATUS = null;
 let WS = null;
+let displayedConversation = null;
+const pendingReplies = new Map();
+const target = new URLSearchParams(location.search);
+const selectedChat = target.get('conversation');
+let pushRegistration, pushKey, pushSubscription;
+
+async function prepareNotifications() {
+  const label = document.getElementById('notifyStatus');
+  if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
+    label.textContent = '在 iPhone 上，请用 Safari 将工作台添加到主屏幕，再从主屏幕打开。';
+    return;
+  }
+  try {
+    await navigator.serviceWorker.register(apiUrl('/task-notifications.js'));
+    pushRegistration = await navigator.serviceWorker.ready;
+    const {key} = await api('/api/push/key');
+    pushKey = Uint8Array.from(atob(key.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+    pushSubscription = await pushRegistration.pushManager.getSubscription();
+    if (pushSubscription) await api('/api/push/subscribe', {method:'POST',body:JSON.stringify(pushSubscription)});
+    const btn = document.getElementById('notifyBtn');
+    btn.textContent = pushSubscription ? '关闭任务通知' : '开启任务通知';
+    btn.disabled = false;
+    label.textContent = '任务完成、失败或需要你确认时通知。';
+  } catch { label.textContent = '通知尚未就绪，请检查网络并重新打开工作台。'; }
+}
+
+async function toggleNotifications() {
+  const btn = document.getElementById('notifyBtn');
+  btn.disabled = true;
+  try {
+    if (pushSubscription) {
+      await api('/api/push/subscribe', {method:'DELETE',body:JSON.stringify({endpoint:pushSubscription.endpoint})});
+      await pushSubscription.unsubscribe();
+      pushSubscription = null;
+    } else {
+      pushSubscription = await pushRegistration.pushManager.subscribe({userVisibleOnly:true, applicationServerKey:pushKey});
+      await api('/api/push/subscribe', {method:'POST',body:JSON.stringify(pushSubscription)});
+    }
+    btn.textContent = pushSubscription ? '关闭任务通知' : '开启任务通知';
+  } catch (err) {
+    document.getElementById('notifyStatus').textContent = '通知设置失败，请检查系统通知权限并重试。';
+    if (pushSubscription && btn.textContent === '开启任务通知') {
+      await pushSubscription.unsubscribe().catch(() => {});
+      pushSubscription = null;
+    }
+  } finally { btn.disabled = false; }
+}
 
 function apiUrl(p) { return `${BASE}${p}`; }
 async function api(p, opts = {}) {
@@ -137,7 +194,15 @@ async function api(p, opts = {}) {
 function showAuth(v) { document.getElementById('authCard').classList.toggle('hidden', !v); }
 function promptToken() { showAuth(true); document.getElementById('tokenInput').value = TOKEN; }
 async function saveToken() {
-  TOKEN = document.getElementById('tokenInput').value.trim();
+  let input = document.getElementById('tokenInput').value.trim();
+  if (input.startsWith('{')) {
+    try {
+      const pair = JSON.parse(input);
+      if (new URL(pair.url).origin !== location.origin || typeof pair.token !== 'string') throw new Error();
+      input = pair.token;
+    } catch { alert('请使用这个工作台对应的配对信息'); return; }
+  }
+  TOKEN = input;
   localStorage.setItem('agent_token', TOKEN);
   showAuth(false);
   await boot();
@@ -165,13 +230,28 @@ async function loadStatus() {
   }
 }
 async function loadChat() {
-  const data = await api('/api/chat?limit=60');
-  const box = document.getElementById('view-chat');
+  const data = await api('/api/chat?limit=60' + (selectedChat ? '&conversation_id=' + encodeURIComponent(selectedChat) : ''));
+  displayedConversation = data.conversation_id;
+  const box = document.getElementById('chat-history');
   box.innerHTML = '';
   for (const m of data.messages) {
     const div = document.createElement('div');
     div.className = `msg ${m.role}`;
-    div.textContent = m.text;
+    if (m.role === 'agent') {
+      let start = 0;
+      for (const match of m.text.matchAll(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/gi)) {
+        const link = document.createElement('a');
+        link.href = match[2];
+        link.textContent = match[1];
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        div.append(m.text.slice(start, match.index), link);
+        start = match.index + match[0].length;
+      }
+      div.append(m.text.slice(start));
+    } else {
+      div.textContent = m.text;
+    }
     if (m.task_id) {
       const btn = document.createElement('button');
       btn.className = 'btn sec';
@@ -184,6 +264,9 @@ async function loadChat() {
     box.appendChild(div);
   }
   window.scrollTo(0, document.body.scrollHeight);
+  for (const node of pendingReplies.values()) {
+    node.hidden = node.dataset.conversation !== displayedConversation;
+  }
 }
 async function sendChat() {
   const inp = document.getElementById('chatInput');
@@ -191,21 +274,26 @@ async function sendChat() {
   if (!text) return;
   inp.value = '';
   inp.blur();
-  await api('/api/chat', { method: 'POST', body: JSON.stringify({ text }) });
-  await Promise.all([loadChat(), loadWorkbench(), loadStatus()]);
+  const requestId = 'web-' + Date.now() + '-' + Math.random().toString(36).slice(2);
+  const node = document.createElement('div');
+  node.className = 'msg agent';
+  node.hidden = true;
+  pendingReplies.set(requestId, node);
+  document.getElementById('chat-previews').append(node);
+  try {
+    await api('/api/chat', { method: 'POST', body: JSON.stringify({ text, request_id: requestId, conversation_id:selectedChat }) });
+    await Promise.all([loadChat(), loadWorkbench(), loadStatus()]);
+  } finally {
+    node.remove();
+    pendingReplies.delete(requestId);
+  }
 }
 async function loadWorkbench() {
   const [aprs, tasks, feed] = await Promise.all([api('/api/approvals'), api('/api/tasks'), api('/api/feed')]);
   document.getElementById('aprCount').textContent = aprs.approvals.length;
-  document.getElementById('approvalsBox').innerHTML = aprs.approvals.length === 0 ? '暂无待处理项' : aprs.approvals.map(a =>
-    `<div style="padding:8px 0;border-bottom:1px solid var(--border)">
-      <div class="title">${escapeHtml(a.tool)}</div>
-      <div class="sub">${escapeHtml(a.detail)}</div>
-      <div class="row" style="margin-top:8px;justify-content:flex-start">
-        <button class="btn ok" onclick="resolveApr('${a.id}','approve')">同意</button>
-        <button class="btn bad" onclick="resolveApr('${a.id}','deny')">拒绝</button>
-      </div>
-    </div>`).join('');
+  const approvalsBox = document.getElementById('approvalsBox');
+  approvalsBox.textContent = aprs.approvals.length ? '' : '暂无待处理项';
+  for (const approval of aprs.approvals) addApproval(approvalsBox, approval);
   document.getElementById('taskCount').textContent = tasks.tasks.length;
   document.getElementById('tasksBox').innerHTML = tasks.tasks.length === 0 ? '暂无任务' : tasks.tasks.map(t =>
     `<div onclick="openTaskDetail('${t.id}')" style="cursor:pointer;padding:8px 0;border-bottom:1px solid var(--border)">
@@ -219,6 +307,25 @@ async function resolveApr(id, decision) {
   await api(`/api/approvals/${id}`, { method: 'POST', body: JSON.stringify({ decision }) });
   await Promise.all([loadWorkbench(), loadStatus()]);
 }
+function addApproval(container, approval) {
+  const detail = document.createElement('p');
+  detail.textContent = approval.detail;
+  container.append(detail);
+  const choices = JSON.parse(approval.options_json || 'null') || ['approve','deny'];
+  for (const choice of choices) {
+    const button = document.createElement('button');
+    button.className = 'btn sec';
+    button.textContent = ({approve:'允许',deny:'拒绝'})[choice] || choice;
+    button.onclick = async () => {
+      button.disabled = true;
+      try {
+        await resolveApr(approval.id, choice);
+        if (CURRENT_TASK_ID) await openTaskDetail(CURRENT_TASK_ID);
+      } finally { button.disabled = false; }
+    };
+    container.append(button);
+  }
+}
 async function openTaskDetail(id) {
   CURRENT_TASK_ID = id;
   const d = await api(`/api/tasks/${id}`);
@@ -227,6 +334,13 @@ async function openTaskDetail(id) {
   document.getElementById('tdMeta').textContent = `${d.task.project} · ${d.task.id}`;
   document.getElementById('tdSteps').innerHTML = d.steps.map(s => `<div class="step">#${s.seq} ${escapeHtml(s.text)}</div>`).join('') || '<div class="sub">等待执行…</div>';
   document.getElementById('tdResult').textContent = d.task.result_summary ? `结果：${d.task.result_summary}` : '';
+  const actions = document.getElementById('tdApprovals');
+  actions.replaceChildren();
+  for (const approval of d.approvals.filter(a => a.state === 'pending')) addApproval(actions, approval);
+  const appLink = document.getElementById('tdApp');
+  const chat = d.task.chat_conversation_id || selectedChat;
+  appLink.hidden = !chat;
+  if (chat) appLink.href = 'mypersonalapp:///task-notification?conversation=' + encodeURIComponent(chat);
 }
 function closeTaskDetail() { CURRENT_TASK_ID = null; document.getElementById('taskModal').classList.add('hidden'); }
 async function sendFollowup() {
@@ -259,7 +373,20 @@ function connectWs() {
   if (WS) WS.close();
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   WS = new WebSocket(`${proto}//${location.host}${BASE}/ws?token=${encodeURIComponent(TOKEN)}`);
-  WS.onmessage = () => {
+  WS.onmessage = ({data}) => {
+    const {event, payload} = JSON.parse(data);
+    if (event === 'chat.preview' || event === 'chat.progress') {
+      const node = pendingReplies.get(payload.request_id);
+      if (node && event === 'chat.preview') {
+        node.textContent = payload.text;
+        node.dataset.conversation = payload.conversation_id;
+        node.hidden = displayedConversation !== payload.conversation_id;
+      }
+      return;
+    }
+    if (event === 'chat.message' && payload.role === 'agent') {
+      pendingReplies.get(payload.request_id)?.remove();
+    }
     loadStatus().catch(() => {});
     if (CURRENT_VIEW === 'chat') loadChat().catch(() => {});
     if (CURRENT_VIEW === 'workbench') loadWorkbench().catch(() => {});
@@ -272,6 +399,9 @@ async function boot() {
   if (!TOKEN) { showAuth(true); return; }
   await Promise.all([loadStatus(), loadChat(), loadWorkbench()]);
   connectWs();
+  void prepareNotifications();
+  if (target.get('view') === 'workbench') switchView('workbench');
+  if (target.get('task')) await openTaskDetail(target.get('task')).catch(() => {});
 }
 boot().catch(() => {});
 </script>

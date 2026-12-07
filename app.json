@@ -7,7 +7,7 @@
     "icon": "./assets/images/icon.png",
     "scheme": "mypersonalapp",
     "userInterfaceStyle": "automatic",
-    "runtimeVersion": "1.0.0",
+    "runtimeVersion": "1.1.0",
     "updates": {
       "enabled": true,
       "url": "https://8-153-102-156.sslip.io/agent/ota/manifest",
@@ -18,7 +18,7 @@
     "ios": {
       "icon": "./assets/expo.icon",
       "bundleIdentifier": "com.attentionaiyee.mypersonalapp",
-      "buildNumber": "3",
+      "buildNumber": "4",
       "supportsTablet": false,
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
@@ -58,7 +58,18 @@
           "photosPermission": "允许访问相册以在备忘录中插入图片",
           "cameraPermission": "允许使用相机拍摄图片插入备忘录"
         }
-      ]
+      ],
+      ["expo-sharing", {
+        "ios": {
+          "enabled": true,
+          "activationRule": {
+            "supportsText": true,
+            "supportsWebUrlWithMaxCount": 1,
+            "supportsImageWithMaxCount": 10,
+            "supportsFileWithMaxCount": 10
+          }
+        }
+      }]
     ],
     "experiments": {
       "typedRoutes": true,

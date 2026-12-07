@@ -5,6 +5,8 @@ import type { AgentConversation } from '@/db/agent-client';
 import { useTheme } from '@/hooks/use-theme';
 import { NavIcon } from './nav-icon';
 
+export type AgentNode = 'cloud' | 'pc';
+
 type SidebarAction = 'new' | 'project' | 'workbench' | 'notes' | 'profile';
 
 const shortcuts = [
@@ -14,7 +16,7 @@ const shortcuts = [
   { action: 'notes', title: '备忘录', icon: 'note.text', fallback: '▤' },
 ] as const;
 
-export function ChatSidebar({ conversations, activeId, onSelect, onDelete, onAction, onClose, statusText, statusColor, workload, refreshing, onRefresh }: {
+export function ChatSidebar({ conversations, activeId, onSelect, onDelete, onAction, onClose, statusText, statusColor, workload, refreshing, onRefresh, activeNode = 'cloud', onSwitchNode }: {
   conversations: AgentConversation[];
   activeId: string | null;
   onSelect: (chat: AgentConversation) => void;
@@ -26,6 +28,8 @@ export function ChatSidebar({ conversations, activeId, onSelect, onDelete, onAct
   workload: string;
   refreshing: boolean;
   onRefresh: () => void;
+  activeNode?: AgentNode;
+  onSwitchNode?: (node: AgentNode) => void;
 }) {
   const theme = useTheme();
   const [query, setQuery] = useState('');
@@ -69,6 +73,41 @@ export function ChatSidebar({ conversations, activeId, onSelect, onDelete, onAct
         stickySectionHeadersEnabled={false} keyboardShouldPersistTaps="handled"
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
         ListHeaderComponent={!needle ? <View style={styles.shortcuts}>
+          {onSwitchNode && (
+            <View style={[styles.nodeSwitchTrack, { backgroundColor: theme.backgroundSelected }]}>
+              {([
+                { key: 'cloud' as const, label: '☁️ 云端 IanBot' },
+                { key: 'pc' as const, label: '🖥 电脑 agy' },
+              ]).map((opt) => {
+                const selected = activeNode === opt.key;
+                return (
+                  <Pressable
+                    key={opt.key}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected }}
+                    onPress={() => onSwitchNode(opt.key)}
+                    style={[
+                      styles.nodeSwitchPill,
+                      selected
+                        ? { backgroundColor: theme.backgroundElement }
+                        : undefined,
+                    ]}>
+                    <Text
+                      numberOfLines={1}
+                      style={[
+                        styles.nodeSwitchText,
+                        {
+                          color: selected ? theme.accent : theme.textSecondary,
+                          fontWeight: selected ? '700' : '500',
+                        },
+                      ]}>
+                      {opt.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          )}
           {shortcuts.map(item => (
             <Pressable key={item.action} accessibilityRole="button" accessibilityLabel={item.title} onPress={() => onAction(item.action)}
               style={({ pressed }) => [styles.row, { backgroundColor: pressed ? theme.backgroundSelected : 'transparent' }]}>
@@ -118,6 +157,9 @@ const styles = StyleSheet.create({
   close: { width: 40, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   list: { flex: 1 },
   shortcuts: { paddingBottom: 12 },
+  nodeSwitchTrack: { flexDirection: 'row', borderRadius: 12, padding: 3, gap: 3, marginBottom: 8 },
+  nodeSwitchPill: { flex: 1, minHeight: 36, borderRadius: 9, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 8 },
+  nodeSwitchText: { fontSize: 13.5 },
   row: { minHeight: 44, borderRadius: 12, flexDirection: 'row', alignItems: 'center', gap: 13, paddingHorizontal: 11 },
   shortcutText: { fontSize: 16, fontWeight: '600', flexShrink: 1 },
   section: { paddingTop: 13, paddingBottom: 6, paddingHorizontal: 12 },

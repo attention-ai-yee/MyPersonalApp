@@ -1,7 +1,7 @@
 import { HeaderAction, PageHeader } from '@/components/page-header';
 import * as Clipboard from 'expo-clipboard';
 import { type Href, useFocusEffect, usePathname, useRouter } from 'expo-router';
-import { ChatSidebar } from '@/components/chat-sidebar';
+import { ChatSidebar, type AgentNode } from '@/components/chat-sidebar';
 import { NavIcon } from '@/components/nav-icon';
 import { type ComponentRef, type ReactNode, createContext, useContext, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -80,6 +80,17 @@ function formatClock(iso?: string | null, withSeconds = false): string {
   return withSeconds ? `${time}:${pad(d.getSeconds())}` : time;
 }
 
+function detectAgentNode(url: string): AgentNode {
+  return url.trim().replace(/\/+$/, '').endsWith('/pc-agent') ? 'pc' : 'cloud';
+}
+
+function buildNodeUrl(currentUrl: string, target: AgentNode): string {
+  const clean = currentUrl.trim().replace(/\/+$/, '');
+  const originMatch = clean.match(/^(https?:\/\/[^/]+)/i);
+  const origin = originMatch ? originMatch[1] : 'https://8-153-102-156.sslip.io';
+  return `${origin}/${target === 'pc' ? 'pc-agent' : 'agent'}`;
+}
+
 function taskStateBadge(state?: string) {
   switch (state) {
     case 'running':
@@ -137,7 +148,13 @@ function routeLabel(route?: string | null): string | null {
   }
 }
 
-const ChatPageContext = createContext<{ content: ReactNode; onFocus: () => void; sendNote: (text: string) => boolean; openTaskChat: (id: string, sent?: boolean) => void } | null>(null);
+const ChatPageContext = createContext<{ content: ReactNode; onFocus: () => void; sendNote: (text: string) => boolean; sendShared: (text: string, files: DraftFile[]) => Promise<boolean>; openTaskChat: (id: string, sent?: boolean) => void } | null>(null);
+
+export function useSendShared() {
+  const page = useContext(ChatPageContext);
+  if (!page) throw new Error('Sharing requires ChatWorkspace');
+  return page.sendShared;
+}
 
 export function useOpenTaskChat() {
   const page = useContext(ChatPageContext);
@@ -164,6 +181,7 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
   const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
+  const followingReply = useRef(true);
   const wsCleanupRef = useRef<(() => void) | null>(null);
   const detailTaskIdRef = useRef<string | null>(null);
   const activeConvIdRef = useRef<string | null>(null);
@@ -203,7 +221,7 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
   const [fileError, setFileError] = useState<{ owner: string; text: string } | null>(null);
   const draftOwner = JSON.stringify([config.url, config.token, activeConvId]);
   const draftFiles = fileDraft?.owner === draftOwner ? fileDraft.items : [];
-  const [pendingTurn, setPendingTurn] = useState<{ id: string; conversationId: string | null; detail: string } | null>(null);
+  const [pendingTurn, setPendingTurn] = useState<{ id: string; conversationId: string | null; detail: string; preview?: string; delivered?: boolean } | null>(null);
   const [expandedProcess, setExpandedProcess] = useState<string | null>(null);
   const sending = pendingTurn !== null;
   const sendInFlight = useRef(false);
@@ -351,9 +369,16 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
         } else if (event === 'chat.progress') {
           const detail = data.text;
           if (typeof detail === 'string') setPendingTurn(turn => turn && turn.id === data.request_id ? { ...turn, detail } : turn);
+        } else if (event === 'chat.preview') {
+          const previewText = data.text;
+          if (typeof previewText === 'string') setPendingTurn(turn =>
+            turn && turn.id === data.request_id ? { ...turn, preview: previewText } : turn);
         } else if (event === 'chat' || event === 'chat.message') {
           const msg = (data.message ?? data) as AgentChatMessage;
           if (msg?.id && msg?.text !== undefined) {
+            if (msg.role === 'agent' && data.request_id) {
+              setPendingTurn(turn => turn && turn.id === data.request_id ? { ...turn, delivered: true } : turn);
+            }
             if (msg.role === 'user' && noteRequest.current && data.request_id === noteRequest.current) {
               noteRequest.current = null;
               showReceipt();
@@ -593,19 +618,20 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
     }
   };
 
-  const handleSend = async (overrideText?: string, fromNote = false) => {
-    const files = overrideText === undefined ? draftFiles : [];
+  const handleSend = async (overrideText?: string, fromNote = false, sharedFiles?: DraftFile[]) => {
+    const files = sharedFiles ?? (overrideText === undefined ? draftFiles : []);
     const originalText = (overrideText ?? draftPrompt).trim();
     const text = originalText || (files.length ? '请查看附件。' : '');
-    if (!text || sendInFlight.current) return;
+    if (!text || sendInFlight.current) return false;
     if (!config.url || !config.token || connState !== 'online') {
       openPairingModal();
-      return;
+      return false;
     }
 
     sendInFlight.current = true;
+    followingReply.current = true;
     setFileError(null);
-    if (!overrideText) setDraftPrompt('');
+    if (overrideText === undefined) setDraftPrompt('');
     const outboundText = pinnedProject ? `[指定项目: ${pinnedProject}] ${text}` : text;
     const originalConversation = activeConvIdRef.current;
     const tempId = `temp-user-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -631,7 +657,7 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
       if (files.length) setFileDraft(prev => prev?.owner === draftOwner
         ? { ...prev, items: prev.items.filter(f => !files.includes(f)) } : prev);
       if (noteRequest.current === tempId) { noteRequest.current = null; showReceipt(); }
-      if (activeConvIdRef.current !== originalConversation && activeConvIdRef.current !== res.conversation_id) return;
+      if (activeConvIdRef.current !== originalConversation && activeConvIdRef.current !== res.conversation_id) return true;
       setExpandedProcess(id => id === tempId ? res.agent_message.id : id);
       if (res.conversation_id && res.conversation_id !== activeConvIdRef.current) {
         activeConvIdRef.current = res.conversation_id;
@@ -664,12 +690,14 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
         .then(setStatus)
         .catch(() => undefined);
       scrollToBottom(true);
+      return true;
     } catch (e) {
       setMessages((prev) => prev.filter((m) => m.id !== tempId));
       if (!overrideText && activeConvIdRef.current === originalConversation) setDraftPrompt(originalText);
       const reason = e instanceof Error ? e.message : '请检查网络或 Agent 服务状态';
-      if (files.length) setFileError({ owner: draftOwner, text: '发送失败：' + reason });
+      if (files.length && !sharedFiles) setFileError({ owner: draftOwner, text: '发送失败：' + reason });
       else Alert.alert('发送失败', reason);
+      return false;
     } finally {
       if (noteRequest.current === tempId) noteRequest.current = null;
       sendInFlight.current = false;
@@ -974,8 +1002,44 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
           ? theme.danger
           : theme.textSecondary;
 
+  const activeNode = detectAgentNode(config.url);
+  const nodeLabel = activeNode === 'pc' ? '电脑 agy' : '云端 IanBot';
+
+  const handleSwitchNode = useCallback(
+    async (target: AgentNode) => {
+      Keyboard.dismiss();
+      if (target === activeNode) {
+        setDrawerVisible(false);
+        return;
+      }
+      const nextCfg: BridgeConfig = {
+        ...config,
+        url: buildNodeUrl(config.url, target),
+      };
+      await saveBridgeConfig(nextCfg);
+      wsCleanupRef.current?.();
+      wsCleanupRef.current = null;
+      activeConvIdRef.current = null;
+      setActiveConvId(null);
+      setMessages([]);
+      setConversations([]);
+      setTasks([]);
+      setStatus(null);
+      setPendingTurn(null);
+      setConnState('connecting');
+      setConnError(null);
+      setConfig(nextCfg);
+      setDrawerVisible(false);
+      if (pathname !== '/') router.navigate('/');
+      const ok = await syncAll(nextCfg);
+      if (ok) bindWebSocket(nextCfg);
+    },
+    [activeNode, bindWebSocket, config, pathname, router, syncAll],
+  );
+
   const connectionLabel = connState === 'online' ? (status?.paused ? '已暂停' : '已连接')
     : connState === 'connecting' ? '连接中' : connState === 'error' ? '连接异常' : '未配对';
+  const headerSubtitle = `${nodeLabel} · ${connectionLabel}`;
   const canSend = (Boolean(draftPrompt.trim()) || draftFiles.length > 0) && !sending;
   const pendingApprovalsCount = status?.pending_approvals ?? 0;
 
@@ -984,7 +1048,7 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
       style={[styles.flex, { backgroundColor: canvasBg }]}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <View style={styles.flex}>
-        <PageHeader title={connState === 'online' && status?.default_model ? shortModelLabel(status.default_model) : '个人 Agent'} subtitle={connectionLabel}
+        <PageHeader title={connState === 'online' && status?.default_model ? shortModelLabel(status.default_model) : nodeLabel} subtitle={headerSubtitle}
           onTitlePress={() => connState === 'online' && status?.default_model ? setChatPanel('models') : openPairingModal()}
           leading={<HeaderAction label="打开侧栏" icon="sidebar.left" fallback="☰" onPress={openDrawer} />}
           trailing={<HeaderAction label="新对话" icon="square.and.pencil" fallback="✎" onPress={() => void handleNewChat()} />} />
@@ -1003,6 +1067,13 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
         {/* Chat Canvas */}
         <ScrollView
           ref={scrollRef}
+          scrollEventThrottle={100}
+          onScroll={({ nativeEvent }) => {
+            followingReply.current = nativeEvent.contentSize.height - nativeEvent.contentOffset.y - nativeEvent.layoutMeasurement.height < 80;
+          }}
+          onContentSizeChange={() => {
+            if (pendingTurn?.preview && followingReply.current) scrollRef.current?.scrollToEnd({ animated: false });
+          }}
           style={styles.flex}
           keyboardDismissMode="interactive"
           keyboardShouldPersistTaps="handled"
@@ -1049,6 +1120,23 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
                       配对连接
                     </Text>
                   </Pressable>
+
+                  {activeNode === 'pc' && connState === 'error' ? (
+                    <Pressable
+                      onPress={() => void handleSwitchNode('cloud')}
+                      style={({ pressed }) => [
+                        styles.secondaryButton,
+                        {
+                          backgroundColor: theme.accentSoft,
+                          borderColor: theme.accent,
+                          opacity: pressed ? 0.75 : 1,
+                        },
+                      ]}>
+                      <Text style={[styles.secondaryButtonText, { color: theme.accent }]}>
+                        ☁️ 切回云端 IanBot
+                      </Text>
+                    </Pressable>
+                  ) : null}
 
                   {config.url && config.token ? (
                     <Pressable
@@ -1221,9 +1309,12 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
               })
             )}
 
-            {pendingTurn && pendingTurn.conversationId === activeConvId ? (
-              <TurnProcess pending detail={pendingTurn.detail} expanded={expandedProcess === pendingTurn.id}
-                onToggle={() => setExpandedProcess(id => id === pendingTurn.id ? null : pendingTurn.id)} />
+            {pendingTurn && !pendingTurn.delivered && pendingTurn.conversationId === activeConvId ? (
+              <View>
+                <TurnProcess pending detail={pendingTurn.detail} expanded={expandedProcess === pendingTurn.id}
+                  onToggle={() => setExpandedProcess(id => id === pendingTurn.id ? null : pendingTurn.id)} />
+                {pendingTurn.preview ? <Text selectable style={{ color: theme.text, fontSize: 16, lineHeight: 24 }}>{pendingTurn.preview}</Text> : null}
+              </View>
             ) : null}
           </View>
         </ScrollView>
@@ -1243,6 +1334,7 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
           <View style={styles.composerRow}>
             {connState === 'online' && status?.default_model && <ChatToolsMenu key={config.url}
               config={config} current={status.default_model} panel={chatPanel} setPanel={setChatPanel}
+              activeNode={activeNode} onSwitchNode={(node) => void handleSwitchNode(node)}
               onSaved={setStatus} onPick={kind => void pickAttachments(kind)} />}
             <View style={[styles.composerPill, { backgroundColor: surfaceBg, borderColor: surfaceBorder, borderWidth: StyleSheet.hairlineWidth }]}>
               <TextInput value={draftPrompt} onChangeText={setDraftPrompt} accessibilityLabel="输入消息"
@@ -1271,7 +1363,8 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
     <View style={styles.flex}>
       <View {...edgePanResponder.panHandlers} style={styles.flex}
         accessibilityElementsHidden={drawerVisible} importantForAccessibility={drawerVisible ? 'no-hide-descendants' : 'auto'}>
-        <ChatPageContext.Provider value={{ content: chatPage, onFocus: onChatFocus, sendNote, openTaskChat }}>
+        <ChatPageContext.Provider value={{ content: chatPage, onFocus: onChatFocus, sendNote, openTaskChat,
+          sendShared: (text, files) => handleSend(text, true, files) }}>
           {children}
         </ChatPageContext.Provider>
       </View>
@@ -1321,6 +1414,7 @@ export function ChatWorkspace({ children }: { children: ReactNode }) {
               },
             ]}>
             <ChatSidebar conversations={conversations} activeId={activeConvId}
+              activeNode={activeNode} onSwitchNode={(node) => void handleSwitchNode(node)}
               onSelect={conversation => {
                 if (pathname !== '/') router.navigate('/');
                 void handleSelectConversation(conversation);
