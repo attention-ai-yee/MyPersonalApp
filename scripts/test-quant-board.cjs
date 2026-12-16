@@ -1,0 +1,247 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
+const vm = require('node:vm');
+const ts = require('typescript');
+
+const agent = 'https://8-153-102-156.sslip.io/agent';
+const cfg = { url: agent, token: 'fixture' };
+const signal = new AbortController().signal;
+function client(fetch) {
+  const file = join(__dirname, '../src/db/quant-board.ts');
+  const { outputText } = ts.transpileModule(readFileSync(file, 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  });
+  const exports = {};
+  vm.runInNewContext(outputText, { exports, fetch });
+  return exports;
+}
+function fixture() {
+  const { allKinds, accountId } = client();
+  const stamp = { version: 1, through: '2030-12-13', revision: 'original' };
+  const accounts = {},
+    series = {};
+  for (const c of [20, 40]) {
+    for (const k of allKinds) {
+      const key = accountId(k, c);
+      accounts[key] = {
+        nav: c * 1000,
+        cash: c * 1000,
+        cumulative: 0,
+        daily: 0,
+        drawdown: 0,
+        pnl: 0,
+        count: 0,
+        positions: [],
+        pending: [],
+        fills: [],
+        missed: [],
+        flows: [],
+      };
+      series[key] = [[c * 1000, c * 1000, 0]];
+    }
+  }
+  const order = {
+    side: 'buy',
+    signal: stamp.through,
+    lots: 1,
+    code: '110001.SH',
+    name: '样本转债',
+    carry: false,
+    reason: '调仓',
+  };
+  accounts['C1-W-20k'].pending.push(order);
+  const board = {
+    ...stamp,
+    accounts,
+    series,
+    source: 'abc',
+    days: [stamp.through],
+    next: '2030-12-16',
+    signal: stamp.through,
+    quality: { checks: 12, accounts: 12, f4_unknown: [], f4_review: [], unresolved_delist: [] },
+    activity: [
+      { ...order, signal: '2030-12-12', day: stamp.through, reason: '现金不足', type: 'missed', account: 'C2-20k' },
+      {
+        ...order,
+        signal: '2030-12-12',
+        day: stamp.through,
+        type: 'fills',
+        account: 'C1-20k',
+        price: 99,
+        fee: 1,
+        slippage: 0.99,
+        amount: 990,
+      },
+    ],
+    comparisons: [],
+    ic: [],
+    models: [{ day: stamp.through, eligible: 0, rejected: 0, scores: [] }],
+  };
+  return {
+    board,
+    health: {
+      ...stamp,
+      at: '2030-12-13T17:44:00+08:00',
+      jobs: [],
+      matched: [],
+      incidents: [],
+      apis: {},
+      reserve: {},
+    },
+  };
+}
+
+test('only configured HTTPS cloud/PC profiles can use the paired board', async () => {
+  const deny = client(() => assert.fail('untrusted destination'));
+  for (const url of [
+    '',
+    'http://8-153-102-156.sslip.io/agent',
+    'https://example.org/agent',
+    agent + '/other',
+    agent + '?token=1',
+  ]) {
+    await assert.rejects(deny.fetchBoard({ url, token: 'test' }, signal), (e) => e.pairing);
+  }
+  await assert.rejects(deny.fetchBoard({ ...cfg, token: ' ' }, signal), (e) => e.pairing);
+  const { board, health } = fixture();
+  const requests = [];
+  const paired = client(async (url, options) => {
+    requests.push(url);
+    assert.equal(options.headers.Authorization, 'Bearer fixture');
+    assert.equal(options.method, 'GET');
+    assert.equal(options.signal, signal);
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.cache, 'no-store');
+    assert.equal(options.credentials, 'omit');
+    return Response.json(url.endsWith('health.json') ? health : board);
+  });
+  for (const url of [agent + '/', agent.replace('/agent', '/pc-agent')]) {
+    const current = await paired.fetchBoard({ ...cfg, url }, signal);
+    assert.equal(current.board.through, board.through);
+    assert.equal(current.health.revision, 'original');
+  }
+  assert.deepEqual(
+    requests,
+    [...Array(2)].flatMap(() => ['snapshot', 'health'].map((k) => agent + '/api/quant-cb/' + k + '.json')),
+  );
+});
+
+test('do not present pending orders or non-fills as trades', () => {
+  const c = client(),
+    { board } = fixture();
+  const rows = c.boardActivity(c.parseBoard(board));
+  assert.equal(rows.length, 3);
+  assert.equal(rows[0].type, 'pending');
+  assert.equal(rows[0].account, 'C1-W-20k');
+  assert.equal(rows[0].day, board.next);
+  assert.equal(rows[1].type, 'fills');
+  assert.equal(rows[2].type, 'missed');
+  assert.equal(board.activity[0].type, 'missed');
+});
+
+test('drop incompatible dates, series, audit and holding totals', () => {
+  const c = client();
+  for (const edit of [
+    (b) => b.days.pop(),
+    (b) => b.quality.checks--,
+    (b) => b.accounts['C1-20k'].cash--,
+    (b) => b.accounts['C2-40k'].count++,
+    (b) => b.series['B1-20k'][0][0]++,
+    (b) => b.models[0].rejected++,
+    (b) => (b.activity[1].price = NaN),
+    (b) => (b.version = 2),
+    (b) => (b.activity[0].signal = b.activity[0].day),
+    (b) => (b.models[0].day = '2040-01-01'),
+  ]) {
+    const { board } = fixture();
+    edit(board);
+    assert.throws(() => c.parseBoard(board));
+  }
+});
+
+test('never cache stale system health alongside a fresh snapshot; reject invalid pairings', async () => {
+  const { board, health } = fixture();
+  for (const invalid of [{ ...health, through: '2029-04-25' }, { ...health, revision: 'old' }, null]) {
+    const c = client(async (url) => Response.json(url.endsWith('health.json') ? invalid : board));
+    const result = await c.fetchBoard(cfg, signal);
+    assert.equal(result.health, null);
+    assert.equal(result.board.through, board.through);
+  }
+  const c = client(async (url) =>
+    url.endsWith('health.json') ? new Response(null, { status: 401 }) : Response.json(board),
+  );
+  await assert.rejects(c.fetchBoard(cfg, signal), (e) => e.pairing);
+  const html = client(async () => new Response('<html>gateway</html>'));
+  await assert.rejects(html.fetchBoard(cfg, signal), /暂时无法/);
+});
+
+function watchedFixture() {
+  const { board } = fixture();
+  board.watchVersion = 1;
+  for (const k of ['C1-20k', 'C3-40k']) {
+    const acct = board.accounts[k];
+    acct.cash -= 880;
+    acct.count = 1;
+    acct.positions.push({
+      code: '110002.SH',
+      name: '示例券',
+      lots: 1,
+      cost: 100,
+      mark: 88,
+      value: 880,
+      weight: 880 / acct.nav,
+      floating: -120,
+      flags: ['收盘价低于 90 元', '单券亏损达到 10%'],
+      industry: '电力',
+      rating: 'AA',
+      remaining: 6,
+      premium: 14.5,
+      call: null,
+      years: 1.8,
+      watch: {
+        asOf: board.through,
+        lowSince: board.through,
+        lossSince: k.startsWith('C3') ? null : board.through,
+        net: k.startsWith('C3') ? -90 : -120,
+        rate: k.startsWith('C3') ? -0.09 : -0.12,
+        income: k.startsWith('C3') ? 30 : 0,
+      },
+    });
+  }
+  return board;
+}
+test('one warning group preserves account-specific facts and leaves orders intact', () => {
+  const c = client();
+  const b = watchedFixture();
+  const original = JSON.stringify(b);
+  const orders = c.boardOrders(b);
+  const { groups, accounts } = c.bondWarnings(c.parseBoard(b));
+  assert.equal(groups.length, 1);
+  assert.equal(accounts, 2);
+  assert.equal(groups[0].length, 2);
+  assert.equal(groups[0][0].watch.lossSince, b.through);
+  assert.equal(groups[0][1].watch.lossSince, null);
+  assert.equal(c.bondWarnings(b, 'C3-40k').accounts, 1);
+  assert.equal(c.bondWarnings(b, 'C2-20k').accounts, 0);
+  assert.deepEqual(c.boardOrders(b), orders);
+  assert.equal(JSON.stringify(b), original);
+  assert.equal(c.bondWarnings(fixture().board).groups.length, 0);
+});
+test('the app rejects future alerts and requires current, consistent loss fields', () => {
+  const c = client();
+  for (const edit of [
+    (p) => (p.watch.lowSince = '2030-12-14'),
+    (p) => (p.watch.rate = NaN),
+    (p) => (p.watch.asOf = null),
+    (p) => (p.watch.income = -1),
+    (p) => (p.watch = undefined),
+    (p) => (p.watch.lossSince = 'missing'),
+    (p) => (p.watch.net = null),
+  ]) {
+    const b = watchedFixture();
+    edit(b.accounts['C1-20k'].positions[0]);
+    assert.throws(() => c.parseBoard(b));
+  }
+});

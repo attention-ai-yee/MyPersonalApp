@@ -16,6 +16,7 @@ export default function AppTabs() {
         <TabTrigger name="task-notification" href={'/task-notification' as Href} />
         <TabTrigger name="incoming-share" href={'/incoming-share' as Href} />
         <TabTrigger name="workbench" href={'/workbench' as Href} />
+        <TabTrigger name="quant-cb" href={'/quant-cb' as Href} />
         <TabTrigger name="notes" href="/notes" />
         <TabTrigger name="agent-activity" href={'/agent-activity' as Href} style={{ display: 'none' }} />
         <TabTrigger name="memory" href={'/memory' as Href} />

@@ -41,13 +41,13 @@ function parseNoteArg(argv) {
   return '';
 }
 
-function parseRuntimeArg(argv) {
+function option(argv, name) {
   for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === '--runtime' && typeof argv[i + 1] === 'string') {
+    if (argv[i] === name && typeof argv[i + 1] === 'string') {
       return argv[i + 1].trim();
     }
-    if (argv[i].startsWith('--runtime=')) {
-      return argv[i].slice(10).trim();
+    if (argv[i].startsWith(name + '=')) {
+      return argv[i].slice(name.length + 1).trim();
     }
   }
   return '';
@@ -82,7 +82,11 @@ function main() {
   const note = parseNoteArg(argv);
   const appJson = JSON.parse(fs.readFileSync(APP_JSON_PATH, 'utf8'));
   const expoCfg = appJson.expo || {};
-  const runtimeVersion = parseRuntimeArg(argv) || String(expoCfg.runtimeVersion || '1.0.0').trim();
+  const runtimeVersion = option(argv, '--runtime') || String(expoCfg.runtimeVersion || '1.0.0').trim();
+  // A compatible release for an older runtime must describe that binary, not the newest app.json.
+  const iosBuildNumber = Number(option(argv, '--ios-build') || expoCfg.ios?.buildNumber || 1);
+  if (!Number.isSafeInteger(iosBuildNumber) || iosBuildNumber < 1) throw new Error('Invalid iOS build number');
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(runtimeVersion)) throw new Error('Invalid runtime version');
   const targetDir = path.join(OTA_ROOT, runtimeVersion, 'ios');
 
   console.log('[ota:publish] 1/3 TypeScript check (npx tsc --noEmit)...');
@@ -145,7 +149,7 @@ function main() {
       bundleSizeBytes: bundleDigest.size,
     },
     extra: {
-      iosBuildNumber: Number(expoCfg.ios?.buildNumber || 1),
+      iosBuildNumber,
       expoClient: {
         name: expoCfg.name || 'MyPersonalApp',
         slug: expoCfg.slug || 'my-personal-app',
@@ -169,6 +173,7 @@ function main() {
   console.log(' OTA Update Published Locally');
   console.log(` Update ID       : ${updateId}`);
   console.log(` Runtime Version : ${runtimeVersion}`);
+  console.log(` iOS Build       : ${iosBuildNumber}`);
   console.log(` Bundle Size     : ${(bundleDigest.size / 1024 / 1024).toFixed(2)} MB`);
   console.log(` Assets Count    : ${assets.length}`);
   if (note) console.log(` Note            : ${note}`);

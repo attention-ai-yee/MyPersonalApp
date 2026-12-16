@@ -26,6 +26,7 @@ export default function AppTabs() {
           <TabTrigger name="workbench" href={'/workbench' as Href} asChild>
             <TabButton>工作台</TabButton>
           </TabTrigger>
+          <TabTrigger name="quant-cb" href={'/quant-cb' as Href} style={{ display: 'none' }} />
           <TabTrigger name="notes" href="/notes" asChild>
             <TabButton>笔记</TabButton>
           </TabTrigger>

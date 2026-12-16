@@ -1,3 +1,4 @@
+import { type Href, usePathname, useRouter } from 'expo-router';
 import { useMemo, useState } from 'react';
 import { Keyboard, Pressable, RefreshControl, SectionList, StyleSheet, Text, TextInput, View } from 'react-native';
 
@@ -32,6 +33,8 @@ export function ChatSidebar({ conversations, activeId, onSelect, onDelete, onAct
   onSwitchNode?: (node: AgentNode) => void;
 }) {
   const theme = useTheme();
+  const router = useRouter();
+  const pathname = usePathname();
   const [query, setQuery] = useState('');
   const needle = query.trim().toLowerCase();
   const sections = useMemo(() => {
@@ -116,6 +119,18 @@ export function ChatSidebar({ conversations, activeId, onSelect, onDelete, onAct
               {item.action === 'workbench' && !!workload && <Text style={{ color: theme.textSecondary, fontSize: 12 }}>{workload}</Text>}
             </Pressable>
           ))}
+          <Pressable accessibilityRole="button" accessibilityLabel="转债看板"
+            onPress={() => {
+              onClose();
+              if (pathname !== '/quant-cb') {
+                router.navigate(('/quant-cb?from=' + encodeURIComponent(pathname)) as Href);
+              }
+            }}
+            style={({ pressed }) => [styles.row, { backgroundColor: pressed ? theme.backgroundSelected : 'transparent' }]}>
+            <NavIcon name="chart.line.uptrend.xyaxis" fallback="↗" size={20} color={theme.text} />
+            <Text style={[styles.shortcutText, { color: theme.text }]}>转债看板</Text>
+            <Text style={{ color: theme.textSecondary, fontSize: 12 }}>模拟</Text>
+          </Pressable>
         </View> : undefined}
         renderSectionHeader={({ section }) => (
           <View style={styles.section}>

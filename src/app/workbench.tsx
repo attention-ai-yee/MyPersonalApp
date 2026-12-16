@@ -9,6 +9,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { DailyPriorities, localDay } from '@/components/daily-priorities';
 import { NavIcon } from '@/components/nav-icon';
 import { HeaderAction, PageHeader, pageStyles } from '@/components/page-header';
+import { BoardShortcut } from '@/components/quant-board/shortcut';
 import { Fonts, MaxContentWidth } from '@/constants/theme';
 import { createNote, listNotes, setTodoCompleted, togglePinNote, type NoteItem } from '@/db/database';
 import { useTheme } from '@/hooks/use-theme';
@@ -118,6 +119,7 @@ export default function WorkbenchScreen() {
         <Text accessibilityRole="header" style={[styles.heading, { color: theme.text }]}>今日安排</Text>
         {!loading && !error && <Text style={{ color: theme.textSecondary }}>待办 {open.length} 项　·　今天已完成 {doneToday.length} 项</Text>}
       </View>
+      <BoardShortcut />
       {!loading && <DailyPriorities notes={notes} day={localDay(now)} busy={busy}
         onAdd={title => void change(async () => { await createNote({ title, content: '', tag: '待办' }); })} />}
       <View style={[styles.capture, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
