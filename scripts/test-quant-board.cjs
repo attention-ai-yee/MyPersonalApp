@@ -316,3 +316,19 @@ test('the original formal failure count is never masked or silently accepted', (
   board.quality.executionExceptions.push(issue);
   assert.throws(() => api.parseBoard(board));
 });
+
+test('overview shows C4 separately for either starting capital and retains the original audit scope', () => {
+  const api = client();
+  assert.deepEqual([...api.overviewChoices], ['C1', 'C1-W', 'C2', 'C3', 'C4', 'C4-W']);
+  for (const cap of [20, 40]) {
+    for (const k of ['C4', 'C4-W']) {
+      const a = api.overviewAccount(k, cap);
+      assert.equal(a.group, 'c4');
+      assert.equal(a.capital, 40);
+      assert.equal(a.id, k + '-40k');
+    }
+    assert.equal(api.overviewAccount('C1-W', cap).id, 'C1-W-' + cap + 'k');
+  }
+  assert.equal(api.candidateIds.length, 8);
+  assert.equal(api.allKinds.length, 6);
+});

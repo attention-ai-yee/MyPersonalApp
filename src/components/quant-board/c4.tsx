@@ -18,21 +18,60 @@ function status(view?: C4View) {
   return '已记账';
 }
 
-export function C4Shortcut({ view, open }: { view?: C4View; open: () => void }) {
+export function C4Comparison({ view, select, active }: { view?: C4View; select: (id: C4Id) => void; active?: C4Id }) {
   const t = useTheme();
   return (
-    <Pressable
-      onPress={open}
-      accessibilityRole="button"
-      accessibilityLabel="查看 C4 前向模拟"
-      style={({ pressed }) => [
-        s.between,
-        { backgroundColor: t.accentSoft, borderRadius: 12, padding: 13, opacity: pressed ? 0.7 : 1 },
-      ]}
-    >
-      <Text style={[s.strong, s.flex, { color: t.accent }]}>C4 · 月度与周度</Text>
-      <Text style={{ color: t.accent, fontSize: 13, fontWeight: '600' }}>{status(view)} ›</Text>
-    </Pressable>
+    <View style={[s.rule, { borderTopColor: t.border, gap: 5 }]}>
+      <View style={s.between}>
+        <Text style={[s.strong, { color: t.text }]}>C4 独立模拟</Text>
+        <Caption>每户 4 万元</Caption>
+      </View>
+      {c4Ids.map((id, i) => {
+        const acc = view?.status === 'active' ? view.accounts[id] : null;
+        const label = i ? 'C4-W' : 'C4';
+        return (
+          <Pressable
+            key={id}
+            accessibilityRole="button"
+            accessibilityLabel={'切换到 ' + label}
+            accessibilityState={{ selected: id === active }}
+            onPress={() => select(id)}
+            style={({ pressed }) => [
+              s.row,
+              {
+                minHeight: 44,
+                paddingHorizontal: 8,
+                marginHorizontal: -8,
+                borderRadius: 10,
+                backgroundColor: id === active ? t.accentSoft : pressed ? t.background : 'transparent',
+              },
+            ]}
+          >
+            <View style={[s.flex, s.row]}>
+              <Text style={[s.strong, { color: t.accent }]}>{label}</Text>
+              <Text style={[s.small, { color: t.textSecondary }]}>{i ? '周度' : '月度'}</Text>
+            </View>
+            {acc ? (
+              <>
+                <Text style={{ width: 75, textAlign: 'right', fontSize: 13, color: signedColor(t, acc.cumulative) }}>
+                  {pct(acc.cumulative, true)}
+                </Text>
+                <Text style={{ width: 75, textAlign: 'right', fontSize: 13, color: t.text }}>{pct(acc.drawdown)}</Text>
+              </>
+            ) : (
+              <Text style={{ fontSize: 13, color: t.textSecondary }}>{status(view)} ›</Text>
+            )}
+          </Pressable>
+        );
+      })}
+      <Caption>
+        {view?.status === 'active'
+          ? '起算日 ' + view.first + '，累计收益和最大回撤按 C4 自己的起点计算。'
+          : view?.status === 'waiting' && view.first
+            ? '预计 ' + view.first + ' 收盘生成首个信号，建账后显示收益和回撤。'
+            : 'C4 单独起算，不计入原账户统计。'}
+      </Caption>
+    </View>
   );
 }
 
@@ -88,9 +127,20 @@ function Live({ data, selected }: { data: C4Live; selected: C4Id }) {
   );
 }
 
-export function C4Screen({ view, through }: { view?: C4View; through: string }) {
+export function C4Screen({
+  view,
+  through,
+  selected,
+  choose,
+  inline = false,
+}: {
+  view?: C4View;
+  through: string;
+  selected: C4Id;
+  choose: (id: C4Id) => void;
+  inline?: boolean;
+}) {
   const t = useTheme();
-  const [selected, choose] = useState<C4Id>('C4-40k');
   const monthly = selected === 'C4-40k';
   if (!view || view.status === 'failed' || view.status === 'syncing') {
     return (
@@ -106,15 +156,17 @@ export function C4Screen({ view, through }: { view?: C4View; through: string }) 
   const waiting = view.status === 'waiting';
   return (
     <>
-      <Options
-        accessibilityLabel="C4 账户"
-        selected={selected}
-        set={choose}
-        items={[
-          [c4Ids[0], names[0]],
-          [c4Ids[1], names[1]],
-        ]}
-      />
+      {!inline && (
+        <Options
+          accessibilityLabel="C4 账户"
+          selected={selected}
+          set={choose}
+          items={[
+            [c4Ids[0], names[0]],
+            [c4Ids[1], names[1]],
+          ]}
+        />
+      )}
       {!!view.overdue.length && (
         <Panel title="等待上游收盘数据" right={<Legend text={view.overdue.length + ' 日未封存'} tone="amber" />}>
           <Caption>
@@ -141,7 +193,12 @@ export function C4Screen({ view, through }: { view?: C4View; through: string }) 
           </View>
         </Panel>
       ) : (
-        <Live data={view} selected={selected} />
+        <Live key={selected} data={view} selected={selected} />
+      )}
+      {inline && (
+        <Panel title="策略对比" right={<Caption>累计收益 / 最大回撤</Caption>}>
+          <C4Comparison view={view} select={choose} active={selected} />
+        </Panel>
       )}
       <Panel
         title="模型评分与估值偏离"

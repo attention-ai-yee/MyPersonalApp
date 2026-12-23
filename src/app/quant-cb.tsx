@@ -4,7 +4,7 @@ import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, T
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { HeaderAction, PageHeader } from '@/components/page-header';
-import { C4Screen, C4Shortcut } from '@/components/quant-board/c4';
+import { C4Screen } from '@/components/quant-board/c4';
 import { Holdings, Ledger, type LedgerFilter } from '@/components/quant-board/ledger';
 import { Model, SystemStatus, healthState } from '@/components/quant-board/monitor';
 import { Overview, Risks } from '@/components/quant-board/overview';
@@ -12,7 +12,16 @@ import { Action, Caption, Legend, Options, Panel, s } from '@/components/quant-b
 import { useBoard } from '@/components/quant-board/use-board';
 import { WatchBanner, WatchPanel } from '@/components/quant-board/warnings';
 import { MaxContentWidth } from '@/constants/theme';
-import { accountId, strategies, type Capital, type Strategy } from '@/db/quant-board';
+import {
+  accountId,
+  strategies,
+  overviewAccount,
+  overviewChoices,
+  type C4Id,
+  type OverviewChoice,
+  type Capital,
+  type Strategy,
+} from '@/db/quant-board';
 import { useTheme } from '@/hooks/use-theme';
 
 const sections = {
@@ -26,6 +35,7 @@ const sections = {
 };
 type Section = keyof typeof sections;
 const options = strategies.map((k) => [k, k] as const);
+const overviewOptions = overviewChoices.map((k) => [k, k] as const);
 const backRoutes = ['/', '/workbench', '/notes', '/explore', '/memory', '/agent-activity'];
 
 export default function QuantBoardScreen() {
@@ -37,6 +47,9 @@ export default function QuantBoardScreen() {
   const [page, setPage] = useState<Section>('overview');
   const [kind, choose] = useState<Strategy>('C1');
   const [capital, setCapital] = useState<Capital>(20);
+  const [c4Id, setC4Id] = useState<C4Id>('C4-40k');
+  const [inC4, setInC4] = useState(false);
+  const inline = page === 'overview' && inC4;
   const [all, setAll] = useState(false);
   const [filter, setFilter] = useState<LedgerFilter>('all');
   useFocusEffect(
@@ -51,9 +64,22 @@ export default function QuantBoardScreen() {
   const board = bundle?.board;
   const key = accountId(kind, capital);
   const showStrategies = page !== 'c4' && page !== 'system' && page !== 'model' && !(page === 'ledger' && all);
-  const showCapital = page === 'model' || showStrategies;
+  const showCapital = !inline && (page === 'model' || showStrategies);
   const top = () => scroll.current?.scrollTo({ y: 0, animated: false });
+  function selectC4(id: C4Id) {
+    setC4Id(id);
+    setInC4(true);
+    top();
+  }
+  function selectOverview(k: OverviewChoice) {
+    const choice = overviewAccount(k, capital);
+    if (choice.group === 'c4') return selectC4(choice.id);
+    setInC4(false);
+    choose(choice.kind);
+    top();
+  }
   function go(next: Section, pending = false) {
+    if (next !== 'overview' && next !== 'c4') setInC4(false);
     if (next === 'ledger') {
       setAll(pending);
       setFilter(pending ? 'pending' : 'all');
@@ -142,10 +168,20 @@ export default function QuantBoardScreen() {
         )}
         {board && (
           <>
+            {page === 'overview' && (
+              <Options
+                items={overviewOptions}
+                accessibilityLabel="总览策略"
+                selected={inline ? (c4Id === 'C4-40k' ? 'C4' : 'C4-W') : kind}
+                set={selectOverview}
+              />
+            )}
             {showCapital && (
               <View style={s.row}>
                 <View style={[s.flex, { flexGrow: 2.2 }]}>
-                  {showStrategies ? (
+                  {page === 'overview' ? (
+                    <Text style={[s.strong, { color: t.text }]}>模拟本金</Text>
+                  ) : showStrategies ? (
                     <Options items={options} accessibilityLabel="模拟策略" selected={kind} set={choose} />
                   ) : (
                     <Text style={[s.strong, { color: t.text }]}>同本金 C3 对照 C1</Text>
@@ -170,11 +206,20 @@ export default function QuantBoardScreen() {
                 <Caption>查看系统状态 ›</Caption>
               </Pressable>
             )}
-            {page === 'c4' && <C4Screen view={bundle?.health?.c4} through={board.through} />}
-            {page === 'overview' && <C4Shortcut view={bundle?.health?.c4} open={() => go('c4')} />}
-            {page === 'overview' && <WatchBanner board={board} onPress={() => go('risk')} />}
-            {page === 'overview' && (
+            {(page === 'c4' || inline) && (
+              <C4Screen
+                view={bundle?.health?.c4}
+                through={board.through}
+                selected={c4Id}
+                choose={selectC4}
+                inline={inline}
+              />
+            )}
+            {page === 'overview' && !inline && <WatchBanner board={board} onPress={() => go('risk')} />}
+            {page === 'overview' && !inline && (
               <Overview
+                c4={bundle?.health?.c4}
+                openC4={selectC4}
                 board={board}
                 capital={capital}
                 kind={kind}
@@ -196,7 +241,7 @@ export default function QuantBoardScreen() {
             {page === 'system' && <SystemStatus board={board} health={bundle?.health ?? null} />}
             <View style={styles.footer}>
               <Caption>
-                {page === 'c4'
+                {page === 'c4' || inline
                   ? 'C4 独立模拟 · 不接入实盘'
                   : '前向第 ' + board.days.length + ' 个交易日 · 仅模拟，无实盘交易'}
               </Caption>

@@ -8,9 +8,12 @@ import {
   type Account,
   type BoardSnapshot,
   type Capital,
+  type C4Id,
+  type C4View,
   type Strategy,
 } from '@/db/quant-board';
 import { useTheme } from '@/hooks/use-theme';
+import { C4Comparison } from './c4';
 import { RecordRow } from './ledger';
 import { Trend } from './trend';
 import { Action, Caption, date, Legend, Line, money, Panel, pct, s, signedColor, Stat } from './ui';
@@ -48,6 +51,8 @@ export function Overview({
   kind,
   capital,
   pick,
+  c4,
+  openC4,
   pending,
   holdings,
 }: {
@@ -55,6 +60,8 @@ export function Overview({
   kind: Strategy;
   capital: Capital;
   pick: (kind: Strategy) => void;
+  c4?: C4View;
+  openC4: (id: C4Id) => void;
   pending: () => void;
   holdings: () => void;
 }) {
@@ -124,9 +131,7 @@ export function Overview({
                 <Text style={[s.strong, { color: active ? t.accent : t.text }]}>{k}</Text>
                 <Text style={[s.small, { color: t.textSecondary, flexShrink: 1 }]}>{names[k]}</Text>
               </View>
-              <Text style={[styles.cell, { color: signedColor(t, acc.cumulative) }]}>
-                {pct(acc.cumulative, true)}
-              </Text>
+              <Text style={[styles.cell, { color: signedColor(t, acc.cumulative) }]}>{pct(acc.cumulative, true)}</Text>
               <Text style={[styles.cell, { color: t.text }]}>{pct(acc.drawdown)}</Text>
             </>
           );
@@ -155,10 +160,11 @@ export function Overview({
           累计相对 B1 {money(100 * excess, true)} 个百分点。{kind} 在同本金同频率随机对照中的收益百分位为{' '}
           {a.percentile?.toFixed(1) ?? '—'}%。
         </Caption>
+        <C4Comparison view={c4} select={openC4} />
       </Panel>
       <Panel title="下一交易日" right={<Action label="查看挂单 ›" onPress={pending} />}>
         <Caption>
-          {board.next ?? '日期待确认'} 开盘 · 全部账户 {buys} 笔待买，{orders.length - buys} 笔待卖
+          {board.next ?? '日期待确认'} 开盘 · 原策略账户 {buys} 笔待买，{orders.length - buys} 笔待卖
         </Caption>
         {orders.slice(0, 3).map((r, i) => (
           <RecordRow key={i} item={r} />

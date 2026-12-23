@@ -127,6 +127,14 @@ export type BoardSnapshot = Stamp & {
 };
 export const c4Ids = ['C4-40k', 'C4-W-40k'] as const;
 export type C4Id = (typeof c4Ids)[number];
+// Separate from the signed twelve-account audit. These two have no 20k counterpart.
+export const overviewChoices = [...strategies, 'C4', 'C4-W'] as const;
+export type OverviewChoice = (typeof overviewChoices)[number];
+export function overviewAccount(choice: OverviewChoice, cap: Capital) {
+  if (choice === 'C4' || choice === 'C4-W')
+    return { group: 'c4' as const, id: choice === 'C4' ? c4Ids[0] : c4Ids[1], capital: 40 as const };
+  return { group: 'original' as const, id: accountId(choice, cap), capital: cap, kind: choice };
+}
 type C4Schedule = Stamp & {
   checkedAt: string;
   effective: string;
