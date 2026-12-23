@@ -13,11 +13,11 @@ const modes = [
 ] as const;
 const height = 136;
 
-function geometry(board: BoardSnapshot, kind: Strategy, capital: Capital, metric: Metric, width: number) {
+function geometry(series: number[][], capital: Capital, metric: Metric, width: number) {
   const start = capital * 1000;
-  const lines = [kind, 'B1', 'B2'].map((k) => {
+  const lines = series.map((values) => {
     let peak = start;
-    return board.series[accountId(k as Strategy | 'B1' | 'B2', capital)].map(([nav]) => {
+    return values.map((nav) => {
       peak = Math.max(peak, nav);
       return metric === 'assets' ? nav : metric === 'dd' ? 1 - nav / peak : nav / start - 1;
     });
@@ -45,13 +45,31 @@ function geometry(board: BoardSnapshot, kind: Strategy, capital: Capital, metric
 }
 
 export function Trend({ board, kind, capital }: { board: BoardSnapshot; kind: Strategy; capital: Capital }) {
+  const series = useMemo(
+    () => ([kind, 'B1', 'B2'] as const).map((k) => board.series[accountId(k, capital)].map((r) => r[0])),
+    [board, kind, capital],
+  );
+  return <SeriesTrend board={board} series={series} capital={capital} labels={[kind, 'B1 中证转债', 'B2 等权']} />;
+}
+
+export function SeriesTrend({
+  board,
+  series,
+  capital,
+  labels,
+}: {
+  board: { days: string[] };
+  series: number[][];
+  capital: Capital;
+  labels: string[];
+}) {
   const t = useTheme();
   const [mode, setMode] = useState<Metric>('rate');
   const [width, setWidth] = useState(0);
   const [cursor, setCursor] = useState<number | null>(null);
   const end = board.days.length - 1;
   const pos = Math.min(cursor ?? end, end);
-  const g = useMemo(() => geometry(board, kind, capital, mode, width), [board, kind, capital, mode, width]);
+  const g = useMemo(() => geometry(series, capital, mode, width), [series, capital, mode, width]);
   const colors = [t.accent, '#8999B3', '#E5A132'];
   const format = (v: number) => (mode === 'assets' ? money(v) : pct(v, mode === 'rate'));
   const points = g.high === g.low ? [g.low] : [g.high, (g.high + g.low) / 2, g.low];
@@ -75,7 +93,7 @@ export function Trend({ board, kind, capital }: { board: BoardSnapshot; kind: St
         <View style={[s.flex, { marginRight: 6 }]} onLayout={(e) => setWidth(Math.round(e.nativeEvent.layout.width))}>
           <Pressable
             accessibilityRole="adjustable"
-            accessibilityLabel="逐日查看三条曲线"
+            accessibilityLabel="逐日查看账户曲线"
             accessibilityValue={{
               min: 1,
               max: end + 1,
@@ -94,16 +112,18 @@ export function Trend({ board, kind, capital }: { board: BoardSnapshot; kind: St
                 {points.map((v, i) => (
                   <View key={i} style={[styles.grid, { backgroundColor: t.border, top: g.y(v) }]} />
                 ))}
-                {[1, 2, 0].map((k) => (
-                  <View key={k} style={StyleSheet.absoluteFill}>
-                    {g.segments[k].map((line, i) => (
-                      <View
-                        key={i}
-                        style={[styles.segment, line, { backgroundColor: colors[k], height: k ? 1.6 : 2.5 }]}
-                      />
-                    ))}
-                  </View>
-                ))}
+                {[1, 2, 0]
+                  .filter((k) => k < series.length)
+                  .map((k) => (
+                    <View key={k} style={StyleSheet.absoluteFill}>
+                      {g.segments[k].map((line, i) => (
+                        <View
+                          key={i}
+                          style={[styles.segment, line, { backgroundColor: colors[k], height: k ? 1.6 : 2.5 }]}
+                        />
+                      ))}
+                    </View>
+                  ))}
                 <View style={[styles.cursor, { backgroundColor: t.textSecondary, left: g.x(pos) }]} />
                 {g.lines.map((line, k) => (
                   <View
@@ -137,13 +157,13 @@ export function Trend({ board, kind, capital }: { board: BoardSnapshot; kind: St
         <Action label={pos === end ? '最新' : '后日 ›'} onPress={() => move(pos + 1)} />
       </View>
       <View style={s.row}>
-        {[kind, 'B1 中证转债', 'B2 等权'].map((name, k) => (
+        {labels.map((name, k) => (
           <Stat
             key={k}
             label={name}
             value={format(g.lines[k][pos])}
             color={colors[k]}
-            align={k === 0 ? 'left' : k === 1 ? 'center' : 'right'}
+            align={k === 0 ? 'left' : k === labels.length - 1 ? 'right' : 'center'}
           />
         ))}
       </View>

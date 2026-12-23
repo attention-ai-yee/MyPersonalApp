@@ -4,6 +4,7 @@ import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, T
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { HeaderAction, PageHeader } from '@/components/page-header';
+import { C4Screen, C4Shortcut } from '@/components/quant-board/c4';
 import { Holdings, Ledger, type LedgerFilter } from '@/components/quant-board/ledger';
 import { Model, SystemStatus, healthState } from '@/components/quant-board/monitor';
 import { Overview, Risks } from '@/components/quant-board/overview';
@@ -14,7 +15,15 @@ import { MaxContentWidth } from '@/constants/theme';
 import { accountId, strategies, type Capital, type Strategy } from '@/db/quant-board';
 import { useTheme } from '@/hooks/use-theme';
 
-const sections = { overview: '总览', holdings: '持仓', ledger: '交易', model: '模型', risk: '风险', system: '系统' };
+const sections = {
+  overview: '总览',
+  c4: 'C4',
+  holdings: '持仓',
+  ledger: '交易',
+  model: '模型',
+  risk: '风险',
+  system: '系统',
+};
 type Section = keyof typeof sections;
 const options = strategies.map((k) => [k, k] as const);
 const backRoutes = ['/', '/workbench', '/notes', '/explore', '/memory', '/agent-activity'];
@@ -41,7 +50,7 @@ export default function QuantBoardScreen() {
   const { bundle, refresh, refreshing, pairing, error } = useBoard();
   const board = bundle?.board;
   const key = accountId(kind, capital);
-  const showStrategies = page !== 'system' && page !== 'model' && !(page === 'ledger' && all);
+  const showStrategies = page !== 'c4' && page !== 'system' && page !== 'model' && !(page === 'ledger' && all);
   const showCapital = page === 'model' || showStrategies;
   const top = () => scroll.current?.scrollTo({ y: 0, animated: false });
   function go(next: Section, pending = false) {
@@ -62,13 +71,7 @@ export default function QuantBoardScreen() {
         subtitle={board ? `前向模拟 · ${board.through}` : '前向模拟 · 只读'}
         onBack={back}
         trailing={
-          <HeaderAction
-            label="刷新看板"
-            icon="arrow.clockwise"
-            fallback="↻"
-            disabled={refreshing}
-            onPress={refresh}
-          />
+          <HeaderAction label="刷新看板" icon="arrow.clockwise" fallback="↻" disabled={refreshing} onPress={refresh} />
         }
       />
       {board && (
@@ -167,6 +170,8 @@ export default function QuantBoardScreen() {
                 <Caption>查看系统状态 ›</Caption>
               </Pressable>
             )}
+            {page === 'c4' && <C4Screen view={bundle?.health?.c4} through={board.through} />}
+            {page === 'overview' && <C4Shortcut view={bundle?.health?.c4} open={() => go('c4')} />}
             {page === 'overview' && <WatchBanner board={board} onPress={() => go('risk')} />}
             {page === 'overview' && (
               <Overview
@@ -190,7 +195,11 @@ export default function QuantBoardScreen() {
             {page === 'risk' && <Risks board={board} account={board.accounts[key]} />}
             {page === 'system' && <SystemStatus board={board} health={bundle?.health ?? null} />}
             <View style={styles.footer}>
-              <Caption>前向第 {board.days.length} 个交易日 · 仅模拟，无实盘交易</Caption>
+              <Caption>
+                {page === 'c4'
+                  ? 'C4 独立模拟 · 不接入实盘'
+                  : '前向第 ' + board.days.length + ' 个交易日 · 仅模拟，无实盘交易'}
+              </Caption>
             </View>
           </>
         )}

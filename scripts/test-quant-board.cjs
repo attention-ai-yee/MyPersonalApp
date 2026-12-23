@@ -245,3 +245,74 @@ test('the app rejects future alerts and requires current, consistent loss fields
     assert.throws(() => c.parseBoard(b));
   }
 });
+
+test('C4 waiting is separate from existing accounts and contains no fictitious balance', () => {
+  const { board } = fixture();
+  const api = client();
+  const c4 = {
+    status: 'waiting',
+    version: 1,
+    effective: '2030-12-14T08:00:00+08:00',
+    checkedAt: '2030-12-14T08:45:01+08:00',
+    first: '2030-12-20',
+    opening: '2030-12-23',
+    through: board.through,
+    revision: 'original',
+    overdue: [],
+  };
+  assert.equal(api.parseC4(c4, board).status, 'waiting');
+  assert.equal(api.parseC4({ ...c4, accounts: {} }, board).status, 'failed');
+  assert.equal(api.parseC4({ ...c4, revision: 'old' }, board).status, 'failed');
+  assert.equal(api.parseC4(null, board), undefined);
+  assert.equal(api.boardOrders(board).length, 1);
+});
+test('C4 activity, nominal capital and series are checked independently', () => {
+  const { board } = fixture(),
+    api = client();
+  const c4 = {
+    status: 'active',
+    version: 1,
+    effective: '2030-12-11T08:00:00+08:00',
+    checkedAt: '2030-12-13T19:40:01+08:00',
+    first: board.through,
+    opening: board.next,
+    through: board.through,
+    next: board.next,
+    revision: board.revision,
+    overdue: [],
+    accounts: {},
+    navs: {},
+    activity: [],
+    days: board.days,
+    late: [],
+  };
+  for (const id of api.c4Ids) {
+    c4.accounts[id] = { ...board.accounts['C1-40k'], stopped: false, pending: [...board.accounts['C1-W-20k'].pending] };
+    c4.navs[id] = [40000];
+  }
+  assert.equal(api.parseC4(c4, board).status, 'active');
+  assert.equal(api.boardActivity(c4).length, 2);
+  assert.ok(api.boardActivity(c4).every((item) => item.type === 'pending' && item.account.startsWith('C4')));
+  c4.activity.push(board.activity[0]);
+  assert.equal(api.parseC4(c4, board).status, 'failed');
+  c4.activity.pop();
+  c4.accounts['C4-40k'].cash = 39999;
+  assert.equal(api.parseC4(c4, board).status, 'failed');
+  assert.equal(api.parseBoard(board).accounts['C1-40k'].cash, 40000);
+});
+test('the original formal failure count is never masked or silently accepted', () => {
+  const { board } = fixture(),
+    api = client();
+  board.quality.checks = 11;
+  assert.throws(() => api.parseBoard(board));
+  const issue = { day: board.through, account: 'C1-40k', late: true, missedExits: [] };
+  board.quality.executionExceptions = [issue];
+  assert.equal(api.parseBoard(board).quality.checks, 11);
+  issue.late = false;
+  assert.throws(() => api.parseBoard(board));
+  issue.missedExits.push('113051.SH');
+  assert.equal(api.parseBoard(board).quality.checks, 11);
+  board.quality.checks = 10;
+  board.quality.executionExceptions.push(issue);
+  assert.throws(() => api.parseBoard(board));
+});

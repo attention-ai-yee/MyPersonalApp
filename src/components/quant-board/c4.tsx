@@ -1,0 +1,166 @@
+import { useMemo, useState } from 'react';
+import { Pressable, Text, View } from 'react-native';
+import { c4Ids, type C4Id, type C4Live, type C4View } from '@/db/quant-board';
+import { useTheme } from '@/hooks/use-theme';
+import { Holdings, Ledger } from './ledger';
+import { SeriesTrend } from './trend';
+import { Caption, Legend, Line, money, Options, Panel, pct, s, signedColor, Stat, time } from './ui';
+
+function status(view?: C4View) {
+  if (!view || view.status === 'syncing') return '等待同步';
+  if (view.status === 'failed') return '检查异常';
+  if (view.overdue.length) return '等待行情补齐';
+  if (Date.now() - Date.parse(view.checkedAt) > 14 * 3600000) return '检查延迟';
+  if (view.status === 'waiting') return '等待首次信号';
+  if (c4Ids.some((id) => view.accounts[id].stopped)) return '安全停止';
+  if (!view.activity.some((r) => r.type === 'fills') && c4Ids.some((id) => view.accounts[id].pending.length > 0))
+    return '等待首次成交';
+  return '已记账';
+}
+
+export function C4Shortcut({ view, open }: { view?: C4View; open: () => void }) {
+  const t = useTheme();
+  return (
+    <Pressable
+      onPress={open}
+      accessibilityRole="button"
+      accessibilityLabel="查看 C4 前向模拟"
+      style={({ pressed }) => [
+        s.between,
+        { backgroundColor: t.accentSoft, borderRadius: 12, padding: 13, opacity: pressed ? 0.7 : 1 },
+      ]}
+    >
+      <Text style={[s.strong, s.flex, { color: t.accent }]}>C4 · 月度与周度</Text>
+      <Text style={{ color: t.accent, fontSize: 13, fontWeight: '600' }}>{status(view)} ›</Text>
+    </Pressable>
+  );
+}
+
+const names = ['C4 月度', 'C4-W 周度'];
+function Live({ data, selected }: { data: C4Live; selected: C4Id }) {
+  const t = useTheme();
+  const [page, setPage] = useState<'summary' | 'positions' | 'activity'>('summary');
+  const [all, setAll] = useState(false);
+  const a = data.accounts[selected];
+  const lines = useMemo(() => c4Ids.map((id) => data.navs[id]), [data]);
+  return (
+    <>
+      <Panel
+        title={selected}
+        right={
+          <Legend
+            text={a.stopped ? '安全停止' : status(data)}
+            tone={a.stopped || data.late.length ? 'amber' : 'blue'}
+          />
+        }
+      >
+        <View style={s.row}>
+          <Stat label="总资产（元）" value={money(a.nav)} />
+          <Stat label="累计收益" value={pct(a.cumulative, true)} align="center" color={signedColor(t, a.cumulative)} />
+          <Stat label="最大回撤" value={pct(a.drawdown)} align="right" />
+        </View>
+        <View style={s.row}>
+          <Stat label="可用现金" value={money(a.cash)} />
+          <Stat label="当日损益" value={money(a.pnl, true)} align="center" color={signedColor(t, a.pnl)} />
+          <Stat label="持仓 / 挂单" value={a.count + ' 只 / ' + a.pending.length + ' 笔'} align="right" />
+        </View>
+        <Caption>
+          收盘 {data.through} · 当日成交 {a.fills.length} 笔 · 未成交 {a.missed.length} 笔
+        </Caption>
+        {!!data.late.length && <Legend tone="amber" text={'信号延迟 ' + data.late.length + ' 天 · 不补成交'} />}
+      </Panel>
+      <Options
+        accessibilityLabel="C4 账户记录"
+        selected={page}
+        set={setPage}
+        items={[
+          ['summary', '走势'],
+          ['positions', '持仓'],
+          ['activity', '挂单与成交'],
+        ]}
+      />
+      {page === 'summary' && <SeriesTrend board={data} capital={40} series={lines} labels={names} />}
+      {page === 'positions' && <Holdings key={selected} account={a} />}
+      {page === 'activity' && (
+        <Ledger key={selected} board={data} selected={selected} all={all} changeAll={setAll} initial="all" />
+      )}
+    </>
+  );
+}
+
+export function C4Screen({ view, through }: { view?: C4View; through: string }) {
+  const t = useTheme();
+  const [selected, choose] = useState<C4Id>('C4-40k');
+  const monthly = selected === 'C4-40k';
+  if (!view || view.status === 'failed' || view.status === 'syncing') {
+    return (
+      <Panel title="C4 独立模拟" right={<Legend text={status(view)} tone="amber" />}>
+        <Caption>
+          {view?.status === 'failed'
+            ? 'C4 运行或账本核验未通过，暂不显示账户金额。'
+            : '正在等待与 ' + through + ' 收盘一致的 C4 记录。请稍后刷新。'}
+        </Caption>
+      </Panel>
+    );
+  }
+  const waiting = view.status === 'waiting';
+  return (
+    <>
+      <Options
+        accessibilityLabel="C4 账户"
+        selected={selected}
+        set={choose}
+        items={[
+          [c4Ids[0], names[0]],
+          [c4Ids[1], names[1]],
+        ]}
+      />
+      {!!view.overdue.length && (
+        <Panel title="等待上游收盘数据" right={<Legend text={view.overdue.length + ' 日未封存'} tone="amber" />}>
+          <Caption>
+            现有行情截至 {through}，缺口从 {view.overdue[0]} 起。尚未生成的信号不能用于此前的开盘。
+          </Caption>
+        </Panel>
+      )}
+      {waiting ? (
+        <Panel title={selected} right={<Legend text={status(view)} tone={view.overdue.length ? 'amber' : 'blue'} />}>
+          <View style={s.row}>
+            <Stat label="登记本金（元）" value="40,000.00" />
+            <Stat label="调仓频率" value={monthly ? '每月' : '每周'} align="right" />
+          </View>
+          <View style={[s.rule, { borderTopColor: t.border }]}>
+            <Line title="签署生效 · 北京时间" value={time(view.effective)} />
+            <Line title="预计首个信号" value={view.first ? view.first + ' 收盘' : '待交易日历确认'} />
+            <Line title="最早模拟成交" value={view.opening ? view.opening + ' 开盘' : '待确认'} />
+          </View>
+          <View style={{ gap: 6, backgroundColor: t.background, borderRadius: 12, padding: 12 }}>
+            <Text style={[s.strong, { color: t.text }]}>尚未建仓</Text>
+            <Caption>
+              首个信号封存后显示挂单。下一交易日收盘记账后，可查看持仓、成交价、手数、现金和未成交原因。
+            </Caption>
+          </View>
+        </Panel>
+      ) : (
+        <Live data={view} selected={selected} />
+      )}
+      <Panel
+        title="模型评分与估值偏离"
+        right={<Legend text={monthly ? '参与判定' : '仅作观察'} tone={monthly ? 'blue' : 'gray'} />}
+      >
+        <Caption>
+          冻结的模型预测分和低估程度各占一半。目标持有 30 只，每券至多 2 手。两账户分别从 4 万元空仓开始。
+        </Caption>
+        <Line title="首次建仓后调仓" value={monthly ? '每月最后一个交易日' : '每周最后一个交易日'} />
+        <Line title="风险退出检查" value="每个交易日收盘" />
+        <Caption>
+          {monthly ? '满 12 个月后按登记规则独立判定。' : '周度版只观察调仓频率的影响，不参与实盘资格判定。'}
+        </Caption>
+      </Panel>
+      <Panel title="C4 运行记录">
+        <Line title="最近检查 · 北京时间" value={time(view.checkedAt)} />
+        <Line title="上游行情截至" value={through} />
+        <Caption>每天 08:45、19:40、21:40、23:40 检查已封存的收盘数据。检查时刻不代表成交时间。</Caption>
+      </Panel>
+    </>
+  );
+}

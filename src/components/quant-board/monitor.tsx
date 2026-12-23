@@ -40,9 +40,7 @@ export function Model({ board, capital }: { board: BoardSnapshot; capital: Capit
   return (
     <>
       <Panel title="LightGBM · C3 模型过滤" right={<Legend text={capital / 10 + ' 万元'} />}>
-        <Caption>
-          调仓日先剔除评分最低的 30%（向下取整），再按 C1 排序。周末评分用于观察，不会触发 C3 周调仓。
-        </Caption>
+        <Caption>调仓日先剔除评分最低的 30%（向下取整），再按 C1 排序。周末评分用于观察，不会触发 C3 周调仓。</Caption>
         {delta && (
           <>
             <Caption>
@@ -202,10 +200,30 @@ export function SystemStatus({ board, health: h }: { board: BoardSnapshot; healt
     <>
       <Panel title="账本核验" right={<Legend text={state} tone={state === '运行正常' ? 'green' : 'amber'} />}>
         <View style={s.row}>
-          <Stat label="账户日" value={q.checks + ' / ' + q.accounts} />
+          <Stat label="账户日通过" value={q.checks + ' / ' + q.accounts} />
           <Stat label="成交（含 B2）" value={q.fills + ' 笔'} align="center" />
           <Stat label="随机对照" value={q.random + ' 组'} align="right" />
         </View>
+        {!!q.executionExceptions?.length && (
+          <View style={{ gap: 8 }}>
+            <Legend text={'原账户执行未通过 · ' + q.executionExceptions.length + ' 个账户日'} tone="amber" />
+            {[...new Set(q.executionExceptions.map((r) => r.day))].map((day) => {
+              const list = q.executionExceptions!.filter((r) => r.day === day);
+              const late = list.filter((r) => r.late).length;
+              const missed = list.filter((r) => r.missedExits.length).length;
+              return (
+                <Line
+                  key={day}
+                  title={date(day)}
+                  value={[late ? '延迟 ' + late + ' 户' : '', missed ? '风险单续挂 ' + missed + ' 户' : '']
+                    .filter(Boolean)
+                    .join(' · ')}
+                />
+              );
+            })}
+            <Caption>现金与持仓已对账。错过的开盘不补成交，执行失败保留在原考核记录中。C4 单独计时。</Caption>
+          </View>
+        )}
         <Line title="最近收盘" value={board.through} />
         <Line title="账本版本" value={board.revision} />
         <Line title="输入摘要" value={board.source.slice(0, 12)} />
@@ -242,8 +260,7 @@ export function SystemStatus({ board, health: h }: { board: BoardSnapshot; healt
               <>
                 <Line title={reserve.retrospective ? '备用源历史复核' : '备用行情'} value={reserve.date} />
                 <Caption>
-                  转债 {reserve.bonds ?? '—'} 只 · 正股 {reserve.equities ?? '—'} 只 · 指数 {reserve.indices ?? '—'}{' '}
-                  个
+                  转债 {reserve.bonds ?? '—'} 只 · 正股 {reserve.equities ?? '—'} 只 · 指数 {reserve.indices ?? '—'} 个
                 </Caption>
                 <Caption>
                   已核对 {reserve.verified ?? '—'} 条，差异 {reserve.divergences ?? '—'} 条。

@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 
 import { NavIcon } from '@/components/nav-icon';
-import { boardActivity, type Account, type BoardItem, type BoardSnapshot, type Position } from '@/db/quant-board';
+import { boardActivity, type Account, type BoardItem, type TradeBook, type Position } from '@/db/quant-board';
 import { useTheme } from '@/hooks/use-theme';
 import { WatchTags } from './warnings';
 import { Action, Caption, date, Legend, match, money, Options, Panel, pct, s, Search, signedColor, Stat } from './ui';
@@ -196,7 +196,7 @@ export function Ledger({
   changeAll,
   initial,
 }: {
-  board: BoardSnapshot;
+  board: TradeBook;
   selected: string;
   all: boolean;
   changeAll: (value: boolean) => void;
@@ -220,7 +220,7 @@ export function Ledger({
       <Options
         items={[
           ['one', '当前账户'],
-          ['all', '全部模拟账户'],
+          ['all', 'navs' in board ? '两个 C4 账户' : '全部模拟账户'],
         ]}
         selected={all ? 'all' : 'one'}
         accessibilityLabel="交易账户范围"

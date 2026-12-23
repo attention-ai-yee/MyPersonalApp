@@ -113,6 +113,7 @@ export type BoardSnapshot = Stamp & {
   }[];
   quality: {
     checks: number;
+    executionExceptions?: { day: string; account: string; late: boolean; missedExits: string[] }[];
     accounts: number;
     b1: number;
     fills: number;
@@ -124,7 +125,29 @@ export type BoardSnapshot = Stamp & {
     unresolved_delist: string[];
   };
 };
+export const c4Ids = ['C4-40k', 'C4-W-40k'] as const;
+export type C4Id = (typeof c4Ids)[number];
+type C4Schedule = Stamp & {
+  checkedAt: string;
+  effective: string;
+  first: string | null;
+  opening: string | null;
+  overdue: string[];
+};
+export type C4Live = C4Schedule & {
+  status: 'active';
+  first: string;
+  opening: string;
+  next: string;
+  days: string[];
+  late: string[];
+  accounts: Record<C4Id, Account>;
+  activity: PastItem[];
+  navs: Record<C4Id, number[]>;
+};
+export type C4View = C4Live | (C4Schedule & { status: 'waiting' }) | { status: 'failed' } | { status: 'syncing' };
 export type Health = Stamp & {
+  c4?: C4View;
   at: string;
   jobs: { kind: string; at: string; status: string }[];
   apis: Record<string, boolean>;
@@ -154,9 +177,13 @@ export type Health = Stamp & {
 };
 export type Bundle = { board: BoardSnapshot; health: Health | null };
 
-export function boardOrders(board: BoardSnapshot): BoardItem[] {
-  return candidateIds.flatMap((account) =>
-    board.accounts[account].pending.map((r) => ({
+export type TradeBook = Pick<BoardSnapshot, 'accounts' | 'next' | 'activity'> | C4Live;
+
+export function boardOrders(board: TradeBook): BoardItem[] {
+  const ids: readonly string[] = 'navs' in board ? c4Ids : candidateIds;
+  const accounts: Record<string, Account> = board.accounts;
+  return ids.flatMap((account) =>
+    accounts[account].pending.map((r) => ({
       ...r,
       account,
       day: board.next,
@@ -165,7 +192,7 @@ export function boardOrders(board: BoardSnapshot): BoardItem[] {
   );
 }
 
-export function boardActivity(board: BoardSnapshot): BoardItem[] {
+export function boardActivity(board: TradeBook): BoardItem[] {
   return [...boardOrders(board), ...[...board.activity].reverse()];
 }
 
@@ -197,7 +224,7 @@ const validOrder = (v: Order) =>
   Number.isInteger(v.lots) &&
   v.lots > 0;
 
-function validWatch(value: PositionWatch | undefined, board: BoardSnapshot) {
+function validWatch(value: PositionWatch | undefined, board: Pick<BoardSnapshot, 'watchVersion' | 'through' | 'days'>) {
   if (value === undefined) return board.watchVersion === undefined;
   if (!value || board.watchVersion !== 1 || !Number.isFinite(value.income) || value.income < 0) return false;
   const { asOf, lowSince, lossSince, rate, net } = value;
@@ -235,6 +262,47 @@ export function bondWarnings(board: BoardSnapshot, selected?: string) {
       (a, b) => Number(!!b[0].watch.lowSince) - Number(!!a[0].watch.lowSince) || a[0].code.localeCompare(b[0].code),
     ),
   };
+}
+
+function validHoldings(item: Account, board: Pick<BoardSnapshot, 'days' | 'through' | 'watchVersion'>) {
+  return !(
+    item.positions.length !== item.count ||
+    (item.percentile != null && !Number.isFinite(item.percentile)) ||
+    !item.positions.every(
+      (p) =>
+        validBond(p) &&
+        validWatch(p.watch, board) &&
+        stringList(p.flags) &&
+        typeof p.industry === 'string' &&
+        typeof p.rating === 'string' &&
+        (p.call === null || typeof p.call === 'string') &&
+        [p.premium, p.years, p.remaining].every(optionalNumber) &&
+        [p.mark, p.cost, p.weight, p.value, p.floating, p.lots].every(Number.isFinite),
+    ) ||
+    Math.abs(item.cash + item.positions.reduce((sum, p) => sum + p.value, 0) - item.nav) > 0.00001 ||
+    !item.pending.every((p) => validOrder(p) && p.signal <= board.through)
+  );
+}
+
+function validExecution(board: BoardSnapshot) {
+  const q = board.quality,
+    rows = q.executionExceptions ?? [];
+  return (
+    Array.isArray(rows) &&
+    Number.isInteger(q.checks) &&
+    q.checks >= 0 &&
+    q.checks + rows.length === q.accounts &&
+    rows.every(
+      (r) =>
+        r &&
+        board.days.includes(r.day) &&
+        ([20, 40] as const).some((cap) => allKinds.some((k) => accountId(k, cap) === r.account)) &&
+        typeof r.late === 'boolean' &&
+        stringList(r.missedExits) &&
+        (r.late || r.missedExits.length > 0),
+    ) &&
+    new Set(rows.map((r) => r.day + '|' + r.account)).size === rows.length
+  );
 }
 
 export function parseBoard(raw: unknown): BoardSnapshot {
@@ -281,8 +349,8 @@ export function parseBoard(raw: unknown): BoardSnapshot {
         m.scores.filter((s) => s.rejected).length === m.rejected,
     ) ||
     !board.quality ||
-    board.quality.checks !== board.quality.accounts ||
-    board.quality.checks !== board.days.length * allKinds.length * 2 ||
+    !validExecution(board) ||
+    board.quality.accounts !== board.days.length * allKinds.length * 2 ||
     ![board.quality.f4_unknown, board.quality.f4_review, board.quality.unresolved_delist].every(stringList)
   ) {
     throw invalid();
@@ -303,25 +371,7 @@ export function parseBoard(raw: unknown): BoardSnapshot {
         ![item.positions, item.fills, item.missed, item.pending, item.flows].every(Array.isArray)
       )
         throw invalid();
-      if (
-        kind.startsWith('C') &&
-        (item.positions.length !== item.count ||
-          (item.percentile != null && !Number.isFinite(item.percentile)) ||
-          !item.positions.every(
-            (p) =>
-              validBond(p) &&
-              validWatch(p.watch, board) &&
-              stringList(p.flags) &&
-              typeof p.industry === 'string' &&
-              typeof p.rating === 'string' &&
-              (p.call === null || typeof p.call === 'string') &&
-              [p.premium, p.years, p.remaining].every(optionalNumber) &&
-              [p.mark, p.cost, p.weight, p.value, p.floating, p.lots].every(Number.isFinite),
-          ) ||
-          Math.abs(item.cash + item.positions.reduce((sum, p) => sum + p.value, 0) - item.nav) > 0.00001 ||
-          !item.pending.every((p) => validOrder(p) && p.signal <= board.through))
-      )
-        throw invalid();
+      if (kind.startsWith('C') && !validHoldings(item, board)) throw invalid();
     }
   }
   if (
@@ -341,6 +391,88 @@ export function parseBoard(raw: unknown): BoardSnapshot {
     throw invalid();
   }
   return board;
+}
+
+// A broken optional follower must never take down the original account view.
+export function parseC4(raw: unknown, board: BoardSnapshot): C4View | undefined {
+  if (raw == null) return undefined;
+  const invalid = { status: 'failed' as const };
+  try {
+    const data = raw as C4Live;
+    if ((raw as C4View).status === 'syncing') return { status: 'syncing' };
+    if (
+      !stamp(raw) ||
+      data.through !== board.through ||
+      data.revision !== board.revision ||
+      !Number.isFinite(Date.parse(data.effective)) ||
+      !Number.isFinite(Date.parse(data.checkedAt)) ||
+      !Array.isArray(data.overdue) ||
+      !data.overdue.every((d) => isDate(d) && d > data.through) ||
+      !(
+        (data.first === null && data.opening === null) ||
+        (isDate(data.first) && isDate(data.opening) && data.opening > data.first)
+      )
+    )
+      return invalid;
+    if ((raw as C4View).status === 'waiting') {
+      if ('accounts' in (raw as object) || 'activity' in (raw as object) || (data.first && data.first <= data.through))
+        return invalid;
+      return raw as C4View;
+    }
+    if (
+      data.status !== 'active' ||
+      !data.first ||
+      !data.opening ||
+      data.next !== board.next ||
+      !Array.isArray(data.days) ||
+      !data.days.length ||
+      data.days[0] !== data.first ||
+      data.days.join(',') !== board.days.filter((d) => d >= data.first).join(',') ||
+      !Array.isArray(data.late) ||
+      !data.late.every((d) => data.days.includes(d)) ||
+      Object.keys(data.accounts).length !== 2 ||
+      !Array.isArray(data.activity)
+    )
+      return invalid;
+    for (const id of c4Ids) {
+      const a = data.accounts[id],
+        nav = data.navs[id];
+      if (
+        !a ||
+        ![a.nav, a.cash, a.pnl, a.daily, a.cumulative, a.drawdown].every(Number.isFinite) ||
+        a.nav <= 0 ||
+        a.cash < -0.00001 ||
+        typeof a.stopped !== 'boolean' ||
+        !Array.isArray(nav) ||
+        nav.length !== data.days.length ||
+        !nav.every((v) => Number.isFinite(v) && v > 0) ||
+        Math.abs(nav.at(-1)! - a.nav) > 1e-5 ||
+        Math.abs(a.nav / 40000 - 1 - a.cumulative) > 1e-8 ||
+        ![a.positions, a.pending, a.fills, a.missed, a.flows].every(Array.isArray) ||
+        !validHoldings(a, { ...data, watchVersion: 1 }) ||
+        !a.pending.every((r) => data.days.includes(r.signal) && typeof r.carry === 'boolean')
+      )
+        return invalid;
+    }
+    if (
+      !data.activity.every(
+        (r) =>
+          c4Ids.some((id) => r.account === id) &&
+          data.days.includes(r.day) &&
+          (r.type === 'flows'
+            ? validBond(r) && Number.isFinite(r.amount) && typeof r.kind === 'string'
+            : (r.type === 'fills' || r.type === 'missed') &&
+              validOrder(r) &&
+              data.days.includes(r.signal) &&
+              r.signal < r.day &&
+              (r.type === 'missed' || [r.fee, r.price, r.slippage, r.amount].every(Number.isFinite))),
+      )
+    )
+      return invalid;
+    return data;
+  } catch {
+    return invalid;
+  }
 }
 
 export function pairedWithBoard(cfg: Pick<BridgeConfig, 'url' | 'token'>) {
@@ -395,5 +527,6 @@ export async function fetchBoard(cfg: Pick<BridgeConfig, 'url' | 'token'>, signa
     h.reserve
       ? h
       : null;
+  if (health?.c4) health.c4 = parseC4(health.c4, board);
   return { board, health };
 }
