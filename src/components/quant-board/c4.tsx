@@ -6,14 +6,14 @@ import { Holdings, Ledger } from './ledger';
 import { SeriesTrend } from './trend';
 import { Caption, Legend, Line, money, Options, Panel, pct, s, signedColor, Stat, time } from './ui';
 
-function status(view?: C4View) {
+function status(view?: C4View, id?: C4Id) {
   if (!view || view.status === 'syncing') return '等待同步';
   if (view.status === 'failed') return '检查异常';
   if (view.overdue.length) return '等待行情补齐';
   if (Date.now() - Date.parse(view.checkedAt) > 14 * 3600000) return '检查延迟';
   if (view.status === 'waiting') return '等待首次信号';
-  if (c4Ids.some((id) => view.accounts[id].stopped)) return '安全停止';
-  if (!view.activity.some((r) => r.type === 'fills') && c4Ids.some((id) => view.accounts[id].pending.length > 0))
+  if (id && view.accounts[id].stopped) return '安全停止';
+  if (id && !view.activity.some((r) => r.account === id && r.type === 'fills') && view.accounts[id].pending.length > 0)
     return '等待首次成交';
   return '已记账';
 }
@@ -88,7 +88,7 @@ function Live({ data, selected }: { data: C4Live; selected: C4Id }) {
         title={selected}
         right={
           <Legend
-            text={a.stopped ? '安全停止' : status(data)}
+            text={a.stopped ? '安全停止' : status(data, selected)}
             tone={a.stopped || data.late.length ? 'amber' : 'blue'}
           />
         }
@@ -101,7 +101,7 @@ function Live({ data, selected }: { data: C4Live; selected: C4Id }) {
         <View style={s.row}>
           <Stat label="可用现金" value={money(a.cash)} />
           <Stat label="当日损益" value={money(a.pnl, true)} align="center" color={signedColor(t, a.pnl)} />
-          <Stat label="持仓 / 挂单" value={a.count + ' 只 / ' + a.pending.length + ' 笔'} align="right" />
+          <Stat label="持仓 / 挂单" value={a.count + ' / ' + a.pending.length} align="right" />
         </View>
         <Caption>
           收盘 {data.through} · 当日成交 {a.fills.length} 笔 · 未成交 {a.missed.length} 笔
