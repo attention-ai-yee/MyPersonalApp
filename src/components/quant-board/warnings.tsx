@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { NavIcon } from '@/components/nav-icon';
-import { bondWarnings, type BoardSnapshot, type PositionWatch, type WatchedLot } from '@/db/quant-board';
+import { bondWarnings, type BoardSnapshot, type C4Live, type PositionWatch, type WatchedLot } from '@/db/quant-board';
 import { useTheme } from '@/hooks/use-theme';
 import { Action, Caption, Legend, money, Options, Panel, pct, s, signedColor } from './ui';
 
@@ -18,7 +18,7 @@ export function WatchTags({ watch: w }: { watch?: PositionWatch }) {
   );
 }
 
-export function WatchBanner({ board, onPress }: { board: BoardSnapshot; onPress: () => void }) {
+export function WatchBanner({ board, onPress }: { board: BoardSnapshot | C4Live; onPress: () => void }) {
   const t = useTheme();
   const { groups, accounts } = bondWarnings(board);
   if (!groups.length) return null;
@@ -61,9 +61,7 @@ function BondCard({ rows, through }: { rows: WatchedLot[]; through: string }) {
             {first.code} · {rows.length} 个账户
           </Caption>
         </View>
-        <Text style={[s.strong, { color: t.text }]}>
-          {stale ? '暂无有效收盘' : `收盘 ${first.mark.toFixed(3)} 元`}
-        </Text>
+        <Text style={[s.strong, { color: t.text }]}>{stale ? '暂无有效收盘' : `收盘 ${first.mark.toFixed(3)} 元`}</Text>
       </View>
       {stale && <Caption>无有效行情，保留上次提示，未新增判断。</Caption>}
       {commonLow && (
@@ -100,11 +98,11 @@ function BondCard({ rows, through }: { rows: WatchedLot[]; through: string }) {
   );
 }
 
-export function WatchPanel({ board, selected }: { board: BoardSnapshot; selected: string }) {
+export function WatchPanel({ board, selected }: { board: BoardSnapshot | C4Live; selected: string }) {
   const [all, setAll] = useState(true);
   const [limit, setLimit] = useState(4);
   const { groups, accounts } = bondWarnings(board, all ? undefined : selected);
-  if (board.watchVersion !== 1)
+  if (!('navs' in board) && board.watchVersion !== 1)
     return (
       <Panel title="单券预警">
         <Caption>预警数据尚未同步，请稍后刷新。</Caption>
@@ -113,13 +111,11 @@ export function WatchPanel({ board, selected }: { board: BoardSnapshot; selected
   return (
     <Panel
       title="单券预警"
-      right={
-        <Legend text={groups.length + ' 只 · ' + accounts + ' 个账户'} tone={groups.length ? 'amber' : 'gray'} />
-      }
+      right={<Legend text={groups.length + ' 只 · ' + accounts + ' 个账户'} tone={groups.length ? 'amber' : 'gray'} />}
     >
       <Options
         items={[
-          ['all', '全部模拟账户'],
+          ['all', 'navs' in board ? '两个 C4 账户' : '全部模拟账户'],
           ['current', selected],
         ]}
         selected={all ? 'all' : 'current'}

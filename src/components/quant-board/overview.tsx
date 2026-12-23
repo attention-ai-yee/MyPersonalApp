@@ -13,7 +13,7 @@ import {
   type Strategy,
 } from '@/db/quant-board';
 import { useTheme } from '@/hooks/use-theme';
-import { C4Comparison } from './c4';
+import { C4Comparison } from './c4-comparison';
 import { RecordRow } from './ledger';
 import { Trend } from './trend';
 import { Action, Caption, date, Legend, Line, money, Panel, pct, s, signedColor, Stat } from './ui';
@@ -46,38 +46,22 @@ export function Allocation({ account: a }: { account: Account }) {
   );
 }
 
-export function Overview({
-  board,
-  kind,
-  capital,
-  pick,
-  c4,
-  openC4,
-  pending,
+export function AccountHero({
+  label,
+  account: a,
   holdings,
 }: {
-  board: BoardSnapshot;
-  kind: Strategy;
-  capital: Capital;
-  pick: (kind: Strategy) => void;
-  c4?: C4View;
-  openC4: (id: C4Id) => void;
-  pending: () => void;
+  label: string;
+  account: Account;
   holdings: () => void;
 }) {
   const t = useTheme();
-  const a = board.accounts[accountId(kind, capital)];
-  const orders = boardOrders(board);
-  const buys = orders.filter((o) => o.type === 'pending' && o.side === 'buy').length;
-  const excess = a.cumulative - board.accounts[accountId('B1', capital)].cumulative;
   return (
     <>
       <View style={styles.hero}>
         <View pointerEvents="none" style={styles.ring} />
         <View style={s.between}>
-          <Text style={styles.sub}>
-            {kind} · {names[kind]}　总资产（元）
-          </Text>
+          <Text style={styles.sub}>{label}　总资产（元）</Text>
           <Text style={styles.sim}>模拟</Text>
         </View>
         <Text style={styles.amount} numberOfLines={1} adjustsFontSizeToFit>
@@ -112,6 +96,37 @@ export function Overview({
         </Pressable>
       </View>
       {a.stopped && <Text style={{ color: t.danger }}>此账户已触发安全停止。</Text>}
+    </>
+  );
+}
+
+export function Overview({
+  board,
+  kind,
+  capital,
+  pick,
+  c4,
+  openC4,
+  pending,
+  holdings,
+}: {
+  board: BoardSnapshot;
+  kind: Strategy;
+  capital: Capital;
+  pick: (kind: Strategy) => void;
+  c4?: C4View;
+  openC4: (id: C4Id) => void;
+  pending: () => void;
+  holdings: () => void;
+}) {
+  const t = useTheme();
+  const a = board.accounts[accountId(kind, capital)];
+  const orders = boardOrders(board);
+  const buys = orders.filter((o) => o.type === 'pending' && o.side === 'buy').length;
+  const excess = a.cumulative - board.accounts[accountId('B1', capital)].cumulative;
+  return (
+    <>
+      <AccountHero label={kind + ' · ' + names[kind]} account={a} holdings={holdings} />
       <Trend board={board} capital={capital} kind={kind} />
       <Panel title="策略对比" right={<Caption>本金 {capital / 10} 万 · 点按切换</Caption>}>
         <View style={s.row}>
@@ -176,11 +191,11 @@ export function Overview({
   );
 }
 
-export function Risks({ board, account: a }: { board: BoardSnapshot; account: Account }) {
+export function Risks({ board, account: a }: { board?: BoardSnapshot; account: Account }) {
   const t = useTheme();
   const flags = a.positions.filter((p) => p.flags.length);
   const exits = a.pending.filter((o) => o.side === 'sell');
-  const quality = board.quality;
+  const quality = board?.quality;
   return (
     <>
       <Panel
@@ -209,12 +224,14 @@ export function Risks({ board, account: a }: { board: BoardSnapshot; account: Ac
         <Caption>风险提示与调仓指令分开记录。实际卖出以模拟成交为准。</Caption>
       </Panel>
       <Allocation account={a} />
-      <Panel title="最新截面核验">
-        <Line title="余额披露待核" value={quality.f4_review.join('、') || '无'} />
-        <Line title="余额未知" value={quality.f4_unknown.length + ' 只'} />
-        <Line title="未决终止" value={quality.unresolved_delist.join('、') || '无'} />
-        <Caption>截至 {date(board.through)}，此处统计全市场筛选范围内的信息。</Caption>
-      </Panel>
+      {quality && board && (
+        <Panel title="最新截面核验">
+          <Line title="余额披露待核" value={quality.f4_review.join('、') || '无'} />
+          <Line title="余额未知" value={quality.f4_unknown.length + ' 只'} />
+          <Line title="未决终止" value={quality.unresolved_delist.join('、') || '无'} />
+          <Caption>截至 {date(board.through)}，此处统计全市场筛选范围内的信息。</Caption>
+        </Panel>
+      )}
     </>
   );
 }

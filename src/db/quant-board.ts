@@ -142,7 +142,32 @@ type C4Schedule = Stamp & {
   opening: string | null;
   overdue: string[];
 };
+export const c4Peers = ['B1-40k', 'B2-40k', 'C1-40k', 'C1-W-40k', 'C3-40k'] as const;
+export type C4Score = Bond & {
+  industry: string;
+  close: number | null;
+  years: number | null;
+  prediction: number;
+  model: number;
+  cheap: number;
+  score: number;
+  status: 'short' | 'eligible' | 'holdOnly' | 'excluded';
+  ranks: Record<C4Id, number | null>;
+  held: C4Id[];
+  exits: C4Id[];
+};
+export type C4Insights = {
+  peers: Record<(typeof c4Peers)[number], number[]>;
+  signals: Record<C4Id, string>;
+  random: Record<
+    C4Id,
+    { frequency: 'monthly' | 'weekly'; count: number; percentile: number; tied: number; median: number; p80: number }
+  >;
+  models: { day: string; rows: C4Score[] }[];
+  ic: { day: string; pairs: number; value: number | null }[];
+};
 export type C4Live = C4Schedule & {
+  insights?: C4Insights;
   status: 'active';
   first: string;
   opening: string;
@@ -248,13 +273,14 @@ function validWatch(value: PositionWatch | undefined, board: Pick<BoardSnapshot,
 
 // Risk notices are projected from the server. They have no path to orders or trades.
 export type WatchedLot = Position & { account: string; watch: PositionWatch };
-export function bondWarnings(board: BoardSnapshot, selected?: string) {
+export function bondWarnings(board: BoardSnapshot | C4Live, selected?: string) {
   const groups = new Map<string, WatchedLot[]>();
   const affected = new Set<string>();
-  if (board.watchVersion === 1) {
-    for (const account of candidateIds) {
+  if ('navs' in board || board.watchVersion === 1) {
+    const accounts: Record<string, Account> = board.accounts;
+    for (const account of 'navs' in board ? c4Ids : candidateIds) {
       if (selected && account !== selected) continue;
-      for (const position of board.accounts[account].positions) {
+      for (const position of accounts[account].positions) {
         const watch = position.watch;
         if (!watch || !(watch.lowSince || watch.lossSince)) continue;
         const list = groups.get(position.code) ?? [];
@@ -401,6 +427,91 @@ export function parseBoard(raw: unknown): BoardSnapshot {
   return board;
 }
 
+export function c4Stats(series: number[]) {
+  let peak = 40000,
+    drawdown = 0;
+  for (const v of series) {
+    peak = Math.max(peak, v);
+    drawdown = Math.max(drawdown, 1 - v / peak);
+  }
+  return { cumulative: series[series.length - 1] / 40000 - 1, drawdown };
+}
+
+function validC4Insights(d: C4Live, info: C4Insights) {
+  try {
+    if (
+      !c4Peers.every((k) => {
+        const line = info.peers[k];
+        return Array.isArray(line) && line.length === d.days.length && line.every((x) => Number.isFinite(x) && x > 0);
+      })
+    )
+      return false;
+    if (
+      !Array.isArray(info.models) ||
+      !info.models.length ||
+      info.models.length > 2 ||
+      !info.models.every(
+        (m, i) =>
+          d.days.includes(m.day) &&
+          (!i || m.day < info.models[i - 1].day) &&
+          Array.isArray(m.rows) &&
+          new Set(m.rows.map((r) => r.code)).size === m.rows.length &&
+          m.rows.every(
+            (r, j) =>
+              validBond(r) &&
+              typeof r.industry === 'string' &&
+              optionalNumber(r.close) &&
+              optionalNumber(r.years) &&
+              [r.model, r.cheap].every((v) => Number.isFinite(v) && v >= 0 && v <= 1) &&
+              Number.isFinite(r.prediction) &&
+              Number.isFinite(r.score) &&
+              Math.abs(r.score - r.cheap - r.model) < 1e-10 &&
+              (!j || r.score <= m.rows[j - 1].score + 1e-12) &&
+              ['short', 'eligible', 'holdOnly', 'excluded'].includes(r.status) &&
+              [r.held, r.exits].every((ids) => Array.isArray(ids) && ids.every((id) => c4Ids.includes(id))) &&
+              c4Ids.every((id) => r.ranks[id] === null || (Number.isInteger(r.ranks[id]) && r.ranks[id]! > 0)),
+          ),
+      )
+    )
+      return false;
+    if (
+      !Array.isArray(info.ic) ||
+      !info.ic.every(
+        (v, i) =>
+          d.days.includes(v.day) &&
+          (!i || v.day > info.ic[i - 1].day) &&
+          Number.isInteger(v.pairs) &&
+          v.pairs >= 0 &&
+          (v.value === null || (Number.isFinite(v.value) && Math.abs(v.value) <= 1 + 1e-10)),
+      )
+    )
+      return false;
+    return c4Ids.every((id, i) => {
+      const r = info.random[id];
+      return (
+        info.models.some((m) => m.day === info.signals[id]) &&
+        r.frequency === (i ? 'weekly' : 'monthly') &&
+        r.count === 1000 &&
+        Number.isInteger(r.tied) &&
+        r.tied >= 0 &&
+        r.tied <= r.count &&
+        [r.median, r.p80, r.percentile].every(Number.isFinite) &&
+        r.median <= r.p80 &&
+        r.percentile >= 0 &&
+        r.percentile <= 100 &&
+        info.models.every((m) =>
+          m.rows
+            .map((x) => x.ranks[id])
+            .filter((n) => n !== null)
+            .every((n, j) => n === j + 1),
+        )
+      );
+    });
+  } catch {
+    return false;
+  }
+}
+
 // A broken optional follower must never take down the original account view.
 export function parseC4(raw: unknown, board: BoardSnapshot): C4View | undefined {
   if (raw == null) return undefined;
@@ -477,6 +588,8 @@ export function parseC4(raw: unknown, board: BoardSnapshot): C4View | undefined 
       )
     )
       return invalid;
+    // Refuse malformed analytics without losing independently checked positions and fills.
+    if (data.insights !== undefined && !validC4Insights(data, data.insights)) return { ...data, insights: undefined };
     return data;
   } catch {
     return invalid;

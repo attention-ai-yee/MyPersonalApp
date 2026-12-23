@@ -14,7 +14,6 @@ import { WatchBanner, WatchPanel } from '@/components/quant-board/warnings';
 import { MaxContentWidth } from '@/constants/theme';
 import {
   accountId,
-  strategies,
   overviewAccount,
   overviewChoices,
   type C4Id,
@@ -34,7 +33,7 @@ const sections = {
   system: '系统',
 };
 type Section = keyof typeof sections;
-const options = strategies.map((k) => [k, k] as const);
+const modelOptions = (['C3', 'C4', 'C4-W'] as const).map((k) => [k, k] as const);
 const overviewOptions = overviewChoices.map((k) => [k, k] as const);
 const backRoutes = ['/', '/workbench', '/notes', '/explore', '/memory', '/agent-activity'];
 
@@ -49,7 +48,7 @@ export default function QuantBoardScreen() {
   const [capital, setCapital] = useState<Capital>(20);
   const [c4Id, setC4Id] = useState<C4Id>('C4-40k');
   const [inC4, setInC4] = useState(false);
-  const inline = page === 'overview' && inC4;
+  const c4Mode = page === 'c4' || (inC4 && page !== 'system');
   const [all, setAll] = useState(false);
   const [filter, setFilter] = useState<LedgerFilter>('all');
   useFocusEffect(
@@ -63,8 +62,8 @@ export default function QuantBoardScreen() {
   const { bundle, refresh, refreshing, pairing, error } = useBoard();
   const board = bundle?.board;
   const key = accountId(kind, capital);
-  const showStrategies = page !== 'c4' && page !== 'system' && page !== 'model' && !(page === 'ledger' && all);
-  const showCapital = !inline && (page === 'model' || showStrategies);
+  const showStrategies = page !== 'c4' && page !== 'system' && !(page === 'ledger' && all && !inC4);
+  const showCapital = showStrategies && !c4Mode;
   const top = () => scroll.current?.scrollTo({ y: 0, animated: false });
   function selectC4(id: C4Id) {
     setC4Id(id);
@@ -79,7 +78,7 @@ export default function QuantBoardScreen() {
     top();
   }
   function go(next: Section, pending = false) {
-    if (next !== 'overview' && next !== 'c4') setInC4(false);
+    if (next === 'c4') setInC4(true);
     if (next === 'ledger') {
       setAll(pending);
       setFilter(pending ? 'pending' : 'all');
@@ -168,24 +167,20 @@ export default function QuantBoardScreen() {
         )}
         {board && (
           <>
-            {page === 'overview' && (
-              <Options
-                items={overviewOptions}
-                accessibilityLabel="总览策略"
-                selected={inline ? (c4Id === 'C4-40k' ? 'C4' : 'C4-W') : kind}
+            {showStrategies && (
+              <Options<OverviewChoice>
+                items={page === 'model' ? modelOptions : overviewOptions}
+                accessibilityLabel="查看策略"
+                selected={c4Mode ? (c4Id === 'C4-40k' ? 'C4' : 'C4-W') : page === 'model' ? 'C3' : kind}
                 set={selectOverview}
               />
             )}
             {showCapital && (
               <View style={s.row}>
                 <View style={[s.flex, { flexGrow: 2.2 }]}>
-                  {page === 'overview' ? (
-                    <Text style={[s.strong, { color: t.text }]}>模拟本金</Text>
-                  ) : showStrategies ? (
-                    <Options items={options} accessibilityLabel="模拟策略" selected={kind} set={choose} />
-                  ) : (
-                    <Text style={[s.strong, { color: t.text }]}>同本金 C3 对照 C1</Text>
-                  )}
+                  <Text style={[s.strong, { color: t.text }]}>
+                    {page === 'model' ? '同本金 C3 对照 C1' : '模拟本金'}
+                  </Text>
                 </View>
                 <View style={[s.flex, { minWidth: 98 }]}>
                   <Options
@@ -206,17 +201,20 @@ export default function QuantBoardScreen() {
                 <Caption>查看系统状态 ›</Caption>
               </Pressable>
             )}
-            {(page === 'c4' || inline) && (
+            {c4Mode && (
               <C4Screen
                 view={bundle?.health?.c4}
-                through={board.through}
                 selected={c4Id}
                 choose={selectC4}
-                inline={inline}
+                section={page === 'c4' ? 'overview' : page}
+                standalone={page === 'c4'}
+                go={go}
+                board={board}
+                initial={filter}
               />
             )}
-            {page === 'overview' && !inline && <WatchBanner board={board} onPress={() => go('risk')} />}
-            {page === 'overview' && !inline && (
+            {page === 'overview' && !c4Mode && <WatchBanner board={board} onPress={() => go('risk')} />}
+            {page === 'overview' && !c4Mode && (
               <Overview
                 c4={bundle?.health?.c4}
                 openC4={selectC4}
@@ -231,19 +229,17 @@ export default function QuantBoardScreen() {
                 pending={() => go('ledger', true)}
               />
             )}
-            {page === 'holdings' && <Holdings key={key} account={board.accounts[key]} />}
-            {page === 'ledger' && (
+            {!c4Mode && page === 'holdings' && <Holdings key={key} account={board.accounts[key]} />}
+            {!c4Mode && page === 'ledger' && (
               <Ledger key={key + filter} selected={key} board={board} all={all} changeAll={setAll} initial={filter} />
             )}
-            {page === 'model' && <Model board={board} capital={capital} />}
-            {page === 'risk' && <WatchPanel board={board} selected={key} />}
-            {page === 'risk' && <Risks board={board} account={board.accounts[key]} />}
+            {!c4Mode && page === 'model' && <Model board={board} capital={capital} />}
+            {!c4Mode && page === 'risk' && <WatchPanel board={board} selected={key} />}
+            {!c4Mode && page === 'risk' && <Risks board={board} account={board.accounts[key]} />}
             {page === 'system' && <SystemStatus board={board} health={bundle?.health ?? null} />}
             <View style={styles.footer}>
               <Caption>
-                {page === 'c4' || inline
-                  ? 'C4 独立模拟 · 不接入实盘'
-                  : '前向第 ' + board.days.length + ' 个交易日 · 仅模拟，无实盘交易'}
+                {c4Mode ? 'C4 独立模拟 · 不接入实盘' : '前向第 ' + board.days.length + ' 个交易日 · 仅模拟，无实盘交易'}
               </Caption>
             </View>
           </>

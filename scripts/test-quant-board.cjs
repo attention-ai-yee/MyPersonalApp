@@ -332,3 +332,84 @@ test('overview shows C4 separately for either starting capital and retains the o
   assert.equal(api.candidateIds.length, 8);
   assert.equal(api.allKinds.length, 6);
 });
+
+test('C4 peers, model day, score components and matched random controls must be verified', () => {
+  const { board } = fixture();
+  const api = client();
+  const view = {
+    status: 'active',
+    version: 1,
+    effective: '2030-12-11T08:00:00+08:00',
+    checkedAt: '2030-12-13T19:40:01+08:00',
+    first: board.through,
+    opening: board.next,
+    through: board.through,
+    next: board.next,
+    revision: board.revision,
+    overdue: [],
+    accounts: {},
+    navs: {},
+    activity: [],
+    days: board.days,
+    late: [],
+  };
+  const row = {
+    code: '113999.SH',
+    name: '样本',
+    industry: '测试',
+    close: 100,
+    years: 2,
+    prediction: -0.1,
+    model: 0.6,
+    cheap: 0.7,
+    score: 1.3,
+    status: 'eligible',
+    held: [],
+    exits: [],
+    ranks: {},
+  };
+  const info = {
+    signals: {},
+    peers: {},
+    random: {},
+    ic: [{ day: board.through, pairs: 0, value: null }],
+    models: [{ day: board.through, rows: [row] }],
+  };
+  for (const k of api.c4Peers) info.peers[k] = [40000];
+  api.c4Ids.forEach((id, i) => {
+    view.accounts[id] = { ...board.accounts['C1-40k'], stopped: false };
+    view.navs[id] = [40000];
+    row.ranks[id] = 1;
+    info.signals[id] = board.through;
+    info.random[id] = {
+      frequency: i ? 'weekly' : 'monthly',
+      count: 1000,
+      tied: 1000,
+      percentile: 100,
+      median: 0,
+      p80: 0,
+    };
+  });
+  view.insights = info;
+  assert.equal(api.parseC4(view, board).insights.models[0].rows[0].score, 1.3);
+  for (const mutate of [
+    (x) => x.peers['B1-40k'].push(1),
+    (x) => (x.peers['B2-40k'][0] = Infinity),
+    (x) => (x.random['C4-W-40k'].frequency = 'monthly'),
+    (x) => (x.random['C4-40k'].count = 999),
+    (x) => (x.signals['C4-40k'] = '2030-12-15'),
+    (x) => (x.models[0].rows[0].cheap = 0.2),
+    (x) => (x.models[0].rows[0].ranks['C4-W-40k'] = 3),
+    (x) => (x.ic[0].value = 2),
+  ]) {
+    const copy = structuredClone(view);
+    mutate(copy.insights);
+    const result = api.parseC4(copy, board);
+    assert.equal(result.status, 'active');
+    assert.equal(result.insights, undefined);
+    assert.equal(result.accounts['C4-40k'].cash, 40000);
+  }
+  assert.equal(api.bondWarnings(view).accounts, 0);
+  assert.equal(api.c4Stats([40000, 50000, 35000, 42000]).drawdown.toFixed(3), '0.300');
+  assert.equal(api.c4Stats([40000, 50000, 35000, 42000]).cumulative.toFixed(3), '0.050');
+});
