@@ -4,6 +4,7 @@ import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, T
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { HeaderAction, PageHeader } from '@/components/page-header';
+import { C6Screen } from '@/components/quant-board/c6';
 import { C4Screen } from '@/components/quant-board/c4';
 import { Holdings, Ledger, type LedgerFilter } from '@/components/quant-board/ledger';
 import { Model, SystemStatus, healthState } from '@/components/quant-board/monitor';
@@ -17,6 +18,7 @@ import {
   overviewAccount,
   overviewChoices,
   type C4Id,
+  type C6Id,
   type OverviewChoice,
   type Capital,
   type Strategy,
@@ -26,6 +28,7 @@ import { useTheme } from '@/hooks/use-theme';
 const sections = {
   overview: '总览',
   c4: 'C4',
+  c6: 'C6',
   holdings: '持仓',
   ledger: '交易',
   model: '模型',
@@ -33,7 +36,7 @@ const sections = {
   system: '系统',
 };
 type Section = keyof typeof sections;
-const modelOptions = (['C3', 'C4', 'C4-W'] as const).map((k) => [k, k] as const);
+const modelOptions = (['C3', 'C4', 'C4-W', 'C6'] as const).map((k) => [k, k] as const);
 const overviewOptions = overviewChoices.map((k) => [k, k] as const);
 const backRoutes = ['/', '/workbench', '/notes', '/explore', '/memory', '/agent-activity'];
 
@@ -47,8 +50,11 @@ export default function QuantBoardScreen() {
   const [kind, choose] = useState<Strategy>('C1');
   const [capital, setCapital] = useState<Capital>(20);
   const [c4Id, setC4Id] = useState<C4Id>('C4-40k');
-  const [inC4, setInC4] = useState(false);
-  const c4Mode = page === 'c4' || (inC4 && page !== 'system');
+  const [c6Id, setC6Id] = useState<C6Id>('C6-1');
+  const [family, setFamily] = useState<'original' | 'c4' | 'c6'>('original');
+  const c4Mode = family === 'c4' && page !== 'system' && page !== 'c6';
+  const c6Mode = family === 'c6' && page !== 'system' && page !== 'c4';
+  const original = !c4Mode && !c6Mode;
   const [all, setAll] = useState(false);
   const [filter, setFilter] = useState<LedgerFilter>('all');
   useFocusEffect(
@@ -62,23 +68,29 @@ export default function QuantBoardScreen() {
   const { bundle, refresh, refreshing, pairing, error } = useBoard();
   const board = bundle?.board;
   const key = accountId(kind, capital);
-  const showStrategies = page !== 'c4' && page !== 'system' && !(page === 'ledger' && all && !inC4);
-  const showCapital = showStrategies && !c4Mode;
+  const showStrategies = page !== 'c4' && page !== 'c6' && page !== 'system' && !(page === 'ledger' && all && original);
+  const showCapital = showStrategies && original;
   const top = () => scroll.current?.scrollTo({ y: 0, animated: false });
   function selectC4(id: C4Id) {
     setC4Id(id);
-    setInC4(true);
+    setFamily('c4');
+    top();
+  }
+  function selectC6(id: C6Id) {
+    setC6Id(id);
+    setFamily('c6');
     top();
   }
   function selectOverview(k: OverviewChoice) {
     const choice = overviewAccount(k, capital);
     if (choice.group === 'c4') return selectC4(choice.id);
-    setInC4(false);
+    if (choice.group === 'c6') return selectC6(c6Id);
+    setFamily('original');
     choose(choice.kind);
     top();
   }
   function go(next: Section, pending = false) {
-    if (next === 'c4') setInC4(true);
+    if (next === 'c4' || next === 'c6') setFamily(next);
     if (next === 'ledger') {
       setAll(pending);
       setFilter(pending ? 'pending' : 'all');
@@ -171,7 +183,7 @@ export default function QuantBoardScreen() {
               <Options<OverviewChoice>
                 items={page === 'model' ? modelOptions : overviewOptions}
                 accessibilityLabel="查看策略"
-                selected={c4Mode ? (c4Id === 'C4-40k' ? 'C4' : 'C4-W') : page === 'model' ? 'C3' : kind}
+                selected={c6Mode ? 'C6' : c4Mode ? (c4Id === 'C4-40k' ? 'C4' : 'C4-W') : page === 'model' ? 'C3' : kind}
                 set={selectOverview}
               />
             )}
@@ -201,6 +213,17 @@ export default function QuantBoardScreen() {
                 <Caption>查看系统状态 ›</Caption>
               </Pressable>
             )}
+            {c6Mode && (
+              <C6Screen
+                view={bundle?.health?.c6}
+                board={board}
+                selected={c6Id}
+                choose={selectC6}
+                section={page === 'c6' ? 'overview' : page}
+                initial={filter}
+                go={go}
+              />
+            )}
             {c4Mode && (
               <C4Screen
                 view={bundle?.health?.c4}
@@ -213,11 +236,13 @@ export default function QuantBoardScreen() {
                 initial={filter}
               />
             )}
-            {page === 'overview' && !c4Mode && <WatchBanner board={board} onPress={() => go('risk')} />}
-            {page === 'overview' && !c4Mode && (
+            {page === 'overview' && original && <WatchBanner board={board} onPress={() => go('risk')} />}
+            {page === 'overview' && original && (
               <Overview
                 c4={bundle?.health?.c4}
                 openC4={selectC4}
+                c6={bundle?.health?.c6}
+                openC6={() => selectC6(c6Id)}
                 board={board}
                 capital={capital}
                 kind={kind}
@@ -229,17 +254,21 @@ export default function QuantBoardScreen() {
                 pending={() => go('ledger', true)}
               />
             )}
-            {!c4Mode && page === 'holdings' && <Holdings key={key} account={board.accounts[key]} />}
-            {!c4Mode && page === 'ledger' && (
+            {original && page === 'holdings' && <Holdings key={key} account={board.accounts[key]} />}
+            {original && page === 'ledger' && (
               <Ledger key={key + filter} selected={key} board={board} all={all} changeAll={setAll} initial={filter} />
             )}
-            {!c4Mode && page === 'model' && <Model board={board} capital={capital} />}
-            {!c4Mode && page === 'risk' && <WatchPanel board={board} selected={key} />}
-            {!c4Mode && page === 'risk' && <Risks board={board} account={board.accounts[key]} />}
+            {original && page === 'model' && <Model board={board} capital={capital} />}
+            {original && page === 'risk' && <WatchPanel board={board} selected={key} />}
+            {original && page === 'risk' && <Risks board={board} account={board.accounts[key]} />}
             {page === 'system' && <SystemStatus board={board} health={bundle?.health ?? null} />}
             <View style={styles.footer}>
               <Caption>
-                {c4Mode ? 'C4 独立模拟 · 不接入实盘' : '前向第 ' + board.days.length + ' 个交易日 · 仅模拟，无实盘交易'}
+                {c6Mode
+                  ? 'C6 独立模拟 · 不接入实盘'
+                  : c4Mode
+                    ? 'C4 独立模拟 · 不接入实盘'
+                    : '前向第 ' + board.days.length + ' 个交易日 · 仅模拟，无实盘交易'}
               </Caption>
             </View>
           </>

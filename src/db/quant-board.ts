@@ -128,9 +128,10 @@ export type BoardSnapshot = Stamp & {
 export const c4Ids = ['C4-40k', 'C4-W-40k'] as const;
 export type C4Id = (typeof c4Ids)[number];
 // Separate from the signed twelve-account audit. These two have no 20k counterpart.
-export const overviewChoices = [...strategies, 'C4', 'C4-W'] as const;
+export const overviewChoices = [...strategies, 'C4', 'C4-W', 'C6'] as const;
 export type OverviewChoice = (typeof overviewChoices)[number];
 export function overviewAccount(choice: OverviewChoice, cap: Capital) {
+  if (choice === 'C6') return { group: 'c6' as const, capital: 40 as const };
   if (choice === 'C4' || choice === 'C4-W')
     return { group: 'c4' as const, id: choice === 'C4' ? c4Ids[0] : c4Ids[1], capital: 40 as const };
   return { group: 'original' as const, id: accountId(choice, cap), capital: cap, kind: choice };
@@ -179,7 +180,55 @@ export type C4Live = C4Schedule & {
   navs: Record<C4Id, number[]>;
 };
 export type C4View = C4Live | (C4Schedule & { status: 'waiting' }) | { status: 'failed' } | { status: 'syncing' };
+export const c6Ids = ['C6-1', 'C6-2', 'C6-3', 'C6-4'] as const;
+export type C6Id = (typeof c6Ids)[number];
+export const c6Plans = ['C6', 'C6N', 'C5', 'C4R'] as const;
+type C6Schedule = C4Schedule & {
+  starts: Record<C6Id, string | null>;
+  terms: {
+    capital: number;
+    spacing: number;
+    target: number;
+    lots: number;
+    fee: number;
+    gain: number;
+    margin: number;
+    baseCap: number;
+    ceiling: number;
+    promise: number;
+    bonus: number;
+    gap: number;
+  };
+};
+export type C6Score = Bond & {
+  industry: string;
+  price: number | null;
+  years: number | null;
+  parts: (number | null)[];
+  bonus: number;
+  score: number;
+  eligible: boolean;
+};
+export type C6Live = C6Schedule & {
+  status: 'active';
+  first: string;
+  opening: string;
+  next: string;
+  days: string[];
+  missed: string[];
+  accounts: Record<C6Id, Account>;
+  navs: Record<C6Id, number[]>;
+  activity: PastItem[];
+  plans: Record<(typeof c6Plans)[number], number[]>;
+  index: number[] | null;
+  scores: C6Score[];
+  cap: number;
+  limitSales: Record<C6Id, number>;
+  decision: { number: number; day: string; passed: boolean } | null;
+};
+export type C6View = C6Live | (C6Schedule & { status: 'waiting' }) | { status: 'failed' } | { status: 'syncing' };
 export type Health = Stamp & {
+  c6?: C6View;
   c4?: C4View;
   at: string;
   jobs: { kind: string; at: string; status: string }[];
@@ -210,10 +259,10 @@ export type Health = Stamp & {
 };
 export type Bundle = { board: BoardSnapshot; health: Health | null };
 
-export type TradeBook = Pick<BoardSnapshot, 'accounts' | 'next' | 'activity'> | C4Live;
+export type TradeBook = Pick<BoardSnapshot, 'accounts' | 'next' | 'activity'> | C4Live | C6Live;
 
 export function boardOrders(board: TradeBook): BoardItem[] {
-  const ids: readonly string[] = 'navs' in board ? c4Ids : candidateIds;
+  const ids: readonly string[] = 'plans' in board ? c6Ids : 'navs' in board ? c4Ids : candidateIds;
   const accounts: Record<string, Account> = board.accounts;
   return ids.flatMap((account) =>
     accounts[account].pending.map((r) => ({
@@ -273,12 +322,12 @@ function validWatch(value: PositionWatch | undefined, board: Pick<BoardSnapshot,
 
 // Risk notices are projected from the server. They have no path to orders or trades.
 export type WatchedLot = Position & { account: string; watch: PositionWatch };
-export function bondWarnings(board: BoardSnapshot | C4Live, selected?: string) {
+export function bondWarnings(board: BoardSnapshot | C4Live | C6Live, selected?: string) {
   const groups = new Map<string, WatchedLot[]>();
   const affected = new Set<string>();
   if ('navs' in board || board.watchVersion === 1) {
     const accounts: Record<string, Account> = board.accounts;
-    for (const account of 'navs' in board ? c4Ids : candidateIds) {
+    for (const account of 'plans' in board ? c6Ids : 'navs' in board ? c4Ids : candidateIds) {
       if (selected && account !== selected) continue;
       for (const position of accounts[account].positions) {
         const watch = position.watch;
@@ -512,6 +561,171 @@ function validC4Insights(d: C4Live, info: C4Insights) {
   }
 }
 
+function validFollower(
+  data: {
+    accounts: Record<string, Account>;
+    navs: Record<string, number[]>;
+    days: string[];
+    through: string;
+    activity: PastItem[];
+  },
+  ids: readonly string[],
+) {
+  for (const id of ids) {
+    const a = data.accounts[id],
+      nav = data.navs[id];
+    if (
+      !a ||
+      ![a.nav, a.cash, a.pnl, a.daily, a.cumulative, a.drawdown].every(Number.isFinite) ||
+      a.nav <= 0 ||
+      a.cash < -0.00001 ||
+      typeof a.stopped !== 'boolean' ||
+      !Array.isArray(nav) ||
+      nav.length !== data.days.length ||
+      !nav.every((v) => Number.isFinite(v) && v > 0) ||
+      Math.abs(nav.at(-1)! - a.nav) > 1e-5 ||
+      Math.abs(a.nav / 40000 - 1 - a.cumulative) > 1e-8 ||
+      ![a.positions, a.pending, a.fills, a.missed, a.flows].every(Array.isArray) ||
+      !validHoldings(a, { ...data, watchVersion: 1 }) ||
+      !a.pending.every((r) => data.days.includes(r.signal) && typeof r.carry === 'boolean')
+    )
+      return false;
+  }
+  if (
+    !data.activity.every(
+      (r) =>
+        ids.some((id) => r.account === id) &&
+        data.days.includes(r.day) &&
+        (r.type === 'flows'
+          ? validBond(r) && Number.isFinite(r.amount) && typeof r.kind === 'string'
+          : (r.type === 'fills' || r.type === 'missed') &&
+            validOrder(r) &&
+            data.days.includes(r.signal) &&
+            r.signal < r.day &&
+            (r.type === 'missed' || [r.fee, r.price, r.slippage, r.amount].every(Number.isFinite))),
+    )
+  )
+    return false;
+
+  return true;
+}
+
+export function parseC6(raw: unknown, board: BoardSnapshot): C6View | undefined {
+  if (raw == null) return undefined;
+  const invalid = { status: 'failed' as const };
+  try {
+    if ((raw as C6View).status === 'syncing') return { status: 'syncing' };
+    const d = raw as C6Schedule & { status: string };
+    if (
+      !stamp(raw) ||
+      d.revision !== board.revision ||
+      d.through !== board.through ||
+      !Number.isFinite(Date.parse(d.checkedAt)) ||
+      !Number.isFinite(Date.parse(d.effective)) ||
+      !Array.isArray(d.overdue) ||
+      !d.overdue.every((v) => isDate(v) && v > d.through) ||
+      (d.first !== null && !isDate(d.first)) ||
+      (d.opening !== null && (!d.first || !isDate(d.opening) || d.opening <= d.first)) ||
+      d.starts['C6-1'] !== d.first ||
+      !c6Ids.every(
+        (id, i) =>
+          d.starts[id] === null ||
+          (isDate(d.starts[id]) && (i === 0 || (!!d.starts[c6Ids[i - 1]] && d.starts[id]! > d.starts[c6Ids[i - 1]]!))),
+      )
+    )
+      return invalid;
+    const t = d.terms;
+    if (
+      t.capital !== 40000 ||
+      t.spacing !== 5 ||
+      t.target !== 15 ||
+      t.lots !== 3 ||
+      ![t.fee, t.gain, t.margin, t.baseCap, t.ceiling, t.promise, t.bonus, t.gap].every(
+        (x) => Number.isFinite(x) && x > 0,
+      )
+    )
+      return invalid;
+    if (d.status === 'waiting') {
+      if ('accounts' in d || 'activity' in d || 'plans' in d || (d.first && d.first <= d.through)) return invalid;
+      return raw as C6View;
+    }
+    const v = raw as C6Live;
+    if (
+      v.status !== 'active' ||
+      !v.first ||
+      !v.opening ||
+      v.next !== board.next ||
+      !Array.isArray(v.days) ||
+      !v.days.length ||
+      v.days.join(',') !== board.days.filter((day) => day >= v.first).join(',') ||
+      v.days[0] !== v.first ||
+      v.opening !== (v.days[1] ?? v.next) ||
+      !Array.isArray(v.missed) ||
+      !v.missed.every((day) => v.days.includes(day)) ||
+      !Array.isArray(v.activity) ||
+      Object.keys(v.accounts).length !== 4 ||
+      !validFollower(v, c6Ids) ||
+      !Number.isFinite(v.cap) ||
+      v.cap < t.baseCap ||
+      v.cap > t.ceiling
+    )
+      return invalid;
+    const validLine = (line: number[]) =>
+      Array.isArray(line) && line.length === v.days.length && line.every((q) => Number.isFinite(q) && q > 0);
+    if (
+      !c6Plans.every((k) => validLine(v.plans[k])) ||
+      (v.index !== null && (!validLine(v.index) || Math.abs(v.index[0] - t.capital) > 1e-5)) ||
+      !v.plans.C6.every((amount, i) => Math.abs(amount - c6Ids.reduce((sum, id) => sum + v.navs[id][i], 0) / 4) < 1e-5)
+    )
+      return invalid;
+    for (const [i, id] of c6Ids.entries()) {
+      const delay = i * t.spacing;
+      if (
+        (v.days[delay] && v.starts[id] !== v.days[delay]) ||
+        !Number.isInteger(v.limitSales[id]) ||
+        v.limitSales[id] < 0 ||
+        v.navs[id].slice(0, delay + 1).some((x) => Math.abs(x - t.capital) > 1e-5) ||
+        (v.days.length <= delay && (v.accounts[id].pending.length || v.accounts[id].count)) ||
+        v.activity.some((r) => r.account === id && v.days.indexOf(r.day) <= delay)
+      )
+        return invalid;
+    }
+    if (
+      !Array.isArray(v.scores) ||
+      new Set(v.scores.map((r) => r.code)).size !== v.scores.length ||
+      !v.scores.every(
+        (r, i) =>
+          validBond(r) &&
+          typeof r.industry === 'string' &&
+          typeof r.eligible === 'boolean' &&
+          optionalNumber(r.price) &&
+          optionalNumber(r.years) &&
+          Number.isFinite(r.score) &&
+          r.score >= 0 &&
+          r.score <= 3 + t.bonus + 1e-8 &&
+          (!i || r.score <= v.scores[i - 1].score + 1e-8) &&
+          (r.bonus === 0 || r.bonus === t.bonus) &&
+          Array.isArray(r.parts) &&
+          r.parts.length === 3 &&
+          (r.parts.every((x) => x === null) ||
+            (r.parts.every((x) => Number.isFinite(x) && x! >= 0 && x! <= 1) &&
+              Math.abs(r.parts.reduce<number>((n, x) => n + x!, r.bonus) - r.score) < 1e-8)),
+      )
+    )
+      return invalid;
+    if (
+      v.decision !== null &&
+      (![1, 2].includes(v.decision.number) ||
+        !v.days.includes(v.decision.day) ||
+        typeof v.decision.passed !== 'boolean')
+    )
+      return invalid;
+    return v;
+  } catch {
+    return invalid;
+  }
+}
+
 // A broken optional follower must never take down the original account view.
 export function parseC4(raw: unknown, board: BoardSnapshot): C4View | undefined {
   if (raw == null) return undefined;
@@ -553,41 +767,7 @@ export function parseC4(raw: unknown, board: BoardSnapshot): C4View | undefined 
       !Array.isArray(data.activity)
     )
       return invalid;
-    for (const id of c4Ids) {
-      const a = data.accounts[id],
-        nav = data.navs[id];
-      if (
-        !a ||
-        ![a.nav, a.cash, a.pnl, a.daily, a.cumulative, a.drawdown].every(Number.isFinite) ||
-        a.nav <= 0 ||
-        a.cash < -0.00001 ||
-        typeof a.stopped !== 'boolean' ||
-        !Array.isArray(nav) ||
-        nav.length !== data.days.length ||
-        !nav.every((v) => Number.isFinite(v) && v > 0) ||
-        Math.abs(nav.at(-1)! - a.nav) > 1e-5 ||
-        Math.abs(a.nav / 40000 - 1 - a.cumulative) > 1e-8 ||
-        ![a.positions, a.pending, a.fills, a.missed, a.flows].every(Array.isArray) ||
-        !validHoldings(a, { ...data, watchVersion: 1 }) ||
-        !a.pending.every((r) => data.days.includes(r.signal) && typeof r.carry === 'boolean')
-      )
-        return invalid;
-    }
-    if (
-      !data.activity.every(
-        (r) =>
-          c4Ids.some((id) => r.account === id) &&
-          data.days.includes(r.day) &&
-          (r.type === 'flows'
-            ? validBond(r) && Number.isFinite(r.amount) && typeof r.kind === 'string'
-            : (r.type === 'fills' || r.type === 'missed') &&
-              validOrder(r) &&
-              data.days.includes(r.signal) &&
-              r.signal < r.day &&
-              (r.type === 'missed' || [r.fee, r.price, r.slippage, r.amount].every(Number.isFinite))),
-      )
-    )
-      return invalid;
+    if (!validFollower(data, c4Ids)) return invalid;
     // Refuse malformed analytics without losing independently checked positions and fills.
     if (data.insights !== undefined && !validC4Insights(data, data.insights)) return { ...data, insights: undefined };
     return data;
@@ -649,5 +829,6 @@ export async function fetchBoard(cfg: Pick<BridgeConfig, 'url' | 'token'>, signa
       ? h
       : null;
   if (health?.c4) health.c4 = parseC4(health.c4, board);
+  if (health?.c6) health.c6 = parseC6(health.c6, board);
   return { board, health };
 }

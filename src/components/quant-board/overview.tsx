@@ -10,6 +10,8 @@ import {
   type Capital,
   type C4Id,
   type C4View,
+  type C6View,
+  c4Stats,
   type Strategy,
 } from '@/db/quant-board';
 import { useTheme } from '@/hooks/use-theme';
@@ -107,6 +109,8 @@ export function Overview({
   pick,
   c4,
   openC4,
+  c6,
+  openC6,
   pending,
   holdings,
 }: {
@@ -115,6 +119,8 @@ export function Overview({
   capital: Capital;
   pick: (kind: Strategy) => void;
   c4?: C4View;
+  c6?: C6View;
+  openC6: () => void;
   openC4: (id: C4Id) => void;
   pending: () => void;
   holdings: () => void;
@@ -176,6 +182,26 @@ export function Overview({
           {a.percentile?.toFixed(1) ?? '—'}%。
         </Caption>
         <C4Comparison view={c4} select={openC4} />
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="切换到 C6"
+          onPress={openC6}
+          style={[s.rule, { borderTopColor: t.border }]}
+        >
+          <View style={s.between}>
+            <Text style={[s.strong, { color: t.accent }]}>C6 · 四户平均 ›</Text>
+            <Caption>
+              {c6?.status === 'active'
+                ? pct(c4Stats(c6.plans.C6).cumulative, true)
+                : c6?.status === 'waiting'
+                  ? '等待首次信号'
+                  : c6?.status === 'failed'
+                    ? '检查异常'
+                    : '等待同步'}
+            </Caption>
+          </View>
+          <Caption>每户 4 万元，间隔 5 个交易日依次起步。单独起算。</Caption>
+        </Pressable>
       </Panel>
       <Panel title="下一交易日" right={<Action label="查看挂单 ›" onPress={pending} />}>
         <Caption>

@@ -319,7 +319,7 @@ test('the original formal failure count is never masked or silently accepted', (
 
 test('overview shows C4 separately for either starting capital and retains the original audit scope', () => {
   const api = client();
-  assert.deepEqual([...api.overviewChoices], ['C1', 'C1-W', 'C2', 'C3', 'C4', 'C4-W']);
+  assert.deepEqual([...api.overviewChoices], ['C1', 'C1-W', 'C2', 'C3', 'C4', 'C4-W', 'C6']);
   for (const cap of [20, 40]) {
     for (const k of ['C4', 'C4-W']) {
       const a = api.overviewAccount(k, cap);
@@ -412,4 +412,106 @@ test('C4 peers, model day, score components and matched random controls must be 
   assert.equal(api.bondWarnings(view).accounts, 0);
   assert.equal(api.c4Stats([40000, 50000, 35000, 42000]).drawdown.toFixed(3), '0.300');
   assert.equal(api.c4Stats([40000, 50000, 35000, 42000]).cumulative.toFixed(3), '0.050');
+});
+
+test('C6 is always visible, shows placeholders until signed closes, and never joins the C4 or original account groups', () => {
+  const api = client(),
+    { board } = fixture();
+  assert.equal(api.overviewAccount('C6', 20).capital, 40);
+  const wait = {
+    version: 1,
+    status: 'waiting',
+    revision: board.revision,
+    through: board.through,
+    effective: '2030-12-14T10:01:00+08:00',
+    checkedAt: '2030-12-14T20:01:00+08:00',
+    overdue: [],
+    first: '2030-12-16',
+    opening: '2030-12-17',
+    starts: { 'C6-1': '2030-12-16', 'C6-2': '2030-12-23', 'C6-3': null, 'C6-4': null },
+    terms: {
+      capital: 40000,
+      spacing: 5,
+      fee: 5,
+      target: 15,
+      lots: 3,
+      gain: 0.05,
+      margin: 0.001,
+      baseCap: 130,
+      ceiling: 150,
+      promise: 120,
+      bonus: 1,
+      gap: 1.5,
+    },
+  };
+  assert.equal(api.parseC6(wait, board).status, 'waiting');
+  for (const x of [
+    { accounts: {} },
+    { revision: 'old' },
+    { opening: wait.first },
+    { first: board.through },
+    { terms: { ...wait.terms, capital: 20000 } },
+  ]) {
+    assert.equal(api.parseC6({ ...wait, ...x }, board).status, 'failed');
+  }
+  const view = {
+    ...wait,
+    status: 'active',
+    effective: '2030-12-13T10:00:00+08:00',
+    first: board.through,
+    opening: board.next,
+    days: board.days,
+    next: board.next,
+    missed: [],
+    starts: { ...wait.starts, 'C6-1': board.through },
+    navs: {},
+    accounts: {},
+    plans: {},
+    index: [40000],
+    decision: null,
+    activity: [],
+    limitSales: {},
+    cap: 135,
+    scores: [
+      {
+        code: '113001.SH',
+        name: '样本',
+        industry: '样本',
+        price: 120,
+        years: 3,
+        parts: [0.2, 0.3, 0.5],
+        bonus: 1,
+        score: 2,
+        eligible: true,
+      },
+    ],
+  };
+  for (const id of api.c6Ids) {
+    view.accounts[id] = { ...board.accounts['C1-40k'], stopped: false };
+    view.navs[id] = [40000];
+    view.limitSales[id] = 0;
+  }
+  view.accounts['C6-1'].pending = board.accounts['C1-W-20k'].pending;
+  for (const p of api.c6Plans) view.plans[p] = [40000];
+  assert.equal(api.parseC6(view, board).status, 'active');
+  assert.deepEqual(
+    [...api.boardOrders(view)].map((r) => r.account),
+    ['C6-1'],
+  );
+  assert.equal(api.bondWarnings(view).groups.length, 0);
+  for (const edit of [
+    (v) => (v.plans.C6[0] = 40100),
+    (v) => (v.scores[0].score = 1),
+    (v) => (v.accounts['C6-2'].pending = v.accounts['C6-1'].pending),
+    (v) => v.activity.push(board.activity[0]),
+    (v) => (v.limitSales['C6-1'] = -1),
+    (v) => (v.cap = 151),
+    (v) => v.index.push(1),
+    (v) => (v.starts['C6-1'] = '2030-12-05'),
+  ]) {
+    const copy = structuredClone(view);
+    edit(copy);
+    assert.equal(api.parseC6(copy, board).status, 'failed');
+  }
+  assert.equal(api.parseBoard(board).quality.accounts, 12);
 });

@@ -2,7 +2,14 @@ import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { NavIcon } from '@/components/nav-icon';
-import { bondWarnings, type BoardSnapshot, type C4Live, type PositionWatch, type WatchedLot } from '@/db/quant-board';
+import {
+  bondWarnings,
+  type BoardSnapshot,
+  type C4Live,
+  type C6Live,
+  type PositionWatch,
+  type WatchedLot,
+} from '@/db/quant-board';
 import { useTheme } from '@/hooks/use-theme';
 import { Action, Caption, Legend, money, Options, Panel, pct, s, signedColor } from './ui';
 
@@ -18,7 +25,7 @@ export function WatchTags({ watch: w }: { watch?: PositionWatch }) {
   );
 }
 
-export function WatchBanner({ board, onPress }: { board: BoardSnapshot | C4Live; onPress: () => void }) {
+export function WatchBanner({ board, onPress }: { board: BoardSnapshot | C4Live | C6Live; onPress: () => void }) {
   const t = useTheme();
   const { groups, accounts } = bondWarnings(board);
   if (!groups.length) return null;
@@ -98,7 +105,7 @@ function BondCard({ rows, through }: { rows: WatchedLot[]; through: string }) {
   );
 }
 
-export function WatchPanel({ board, selected }: { board: BoardSnapshot | C4Live; selected: string }) {
+export function WatchPanel({ board, selected }: { board: BoardSnapshot | C4Live | C6Live; selected: string }) {
   const [all, setAll] = useState(true);
   const [limit, setLimit] = useState(4);
   const { groups, accounts } = bondWarnings(board, all ? undefined : selected);
@@ -115,7 +122,7 @@ export function WatchPanel({ board, selected }: { board: BoardSnapshot | C4Live;
     >
       <Options
         items={[
-          ['all', 'navs' in board ? '两个 C4 账户' : '全部模拟账户'],
+          ['all', 'plans' in board ? '四个 C6 账户' : 'navs' in board ? '两个 C4 账户' : '全部模拟账户'],
           ['current', selected],
         ]}
         selected={all ? 'all' : 'current'}

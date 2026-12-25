@@ -220,7 +220,7 @@ export function Ledger({
       <Options
         items={[
           ['one', '当前账户'],
-          ['all', 'navs' in board ? '两个 C4 账户' : '全部模拟账户'],
+          ['all', 'plans' in board ? '四个 C6 账户' : 'navs' in board ? '两个 C4 账户' : '全部模拟账户'],
         ]}
         selected={all ? 'all' : 'one'}
         accessibilityLabel="交易账户范围"
