@@ -6,6 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { HeaderAction, PageHeader } from '@/components/page-header';
 import { C6Screen } from '@/components/quant-board/c6';
 import { C4Screen } from '@/components/quant-board/c4';
+import { Intraday } from '@/components/quant-board/intraday';
 import { Holdings, Ledger, type LedgerFilter } from '@/components/quant-board/ledger';
 import { Model, SystemStatus, healthState } from '@/components/quant-board/monitor';
 import { Overview, Risks } from '@/components/quant-board/overview';
@@ -15,6 +16,8 @@ import { WatchBanner, WatchPanel } from '@/components/quant-board/warnings';
 import { MaxContentWidth } from '@/constants/theme';
 import {
   accountId,
+  c4Ids,
+  c6Ids,
   overviewAccount,
   overviewChoices,
   type C4Id,
@@ -23,6 +26,7 @@ import {
   type Capital,
   type Strategy,
 } from '@/db/quant-board';
+import { expectingMinute, minuteView } from '@/db/quant-intraday';
 import { useTheme } from '@/hooks/use-theme';
 
 const sections = {
@@ -57,6 +61,7 @@ export default function QuantBoardScreen() {
   const original = !c4Mode && !c6Mode;
   const [all, setAll] = useState(false);
   const [filter, setFilter] = useState<LedgerFilter>('all');
+  const [mode, setMode] = useState<'minute' | 'close'>('minute');
   useFocusEffect(
     useCallback(() => {
       setPage('overview');
@@ -100,12 +105,26 @@ export default function QuantBoardScreen() {
   }
   const back = () => router.navigate((from && backRoutes.includes(from) ? from : '/workbench') as Href);
   const state = healthState(bundle?.health ?? null);
+  const minutePage = page === 'overview' || page === 'holdings' || page === 'c4' || page === 'c6';
+  const frame = board && minutePage ? minuteView(bundle?.health?.intraday, board) : null;
+  const c4 = bundle?.health?.c4;
+  const c6 = bundle?.health?.c6;
+  const liveAccount = c6Mode
+    ? c6?.status === 'active' && c6.days.includes(c6.starts[c6Id] ?? '') && !c6.overdue.length
+      ? c6.accounts[c6Id]
+      : null
+    : c4Mode
+      ? c4?.status === 'active' && !c4.overdue.length
+        ? c4.accounts[c4Id]
+        : null
+      : board?.accounts[key];
+  const showMinute = mode === 'minute' && frame && liveAccount;
 
   return (
     <View style={[s.flex, { backgroundColor: t.background }]}>
       <PageHeader
         title="转债看板"
-        subtitle={board ? `前向模拟 · ${board.through}` : '前向模拟 · 只读'}
+        subtitle={showMinute ? `盘中估算 · ${frame.day}` : board ? `正式收盘 · ${board.through}` : '前向模拟 · 只读'}
         onBack={back}
         trailing={
           <HeaderAction label="刷新看板" icon="arrow.clockwise" fallback="↻" disabled={refreshing} onPress={refresh} />
@@ -213,55 +232,113 @@ export default function QuantBoardScreen() {
                 <Caption>查看系统状态 ›</Caption>
               </Pressable>
             )}
-            {c6Mode && (
-              <C6Screen
-                view={bundle?.health?.c6}
-                board={board}
-                selected={c6Id}
-                choose={selectC6}
-                section={page === 'c6' ? 'overview' : page}
-                initial={filter}
-                go={go}
-              />
+            {minutePage && !frame && expectingMinute(board) && (
+              <Caption>暂未取得本交易日的分钟行情，当前显示 {board.through} 正式收盘数据。</Caption>
             )}
-            {c4Mode && (
-              <C4Screen
-                view={bundle?.health?.c4}
-                selected={c4Id}
-                choose={selectC4}
-                section={page === 'c4' ? 'overview' : page}
-                standalone={page === 'c4'}
-                go={go}
-                board={board}
-                initial={filter}
-              />
-            )}
-            {page === 'overview' && original && <WatchBanner board={board} onPress={() => go('risk')} />}
-            {page === 'overview' && original && (
-              <Overview
-                c4={bundle?.health?.c4}
-                openC4={selectC4}
-                c6={bundle?.health?.c6}
-                openC6={() => selectC6(c6Id)}
-                board={board}
-                capital={capital}
-                kind={kind}
-                pick={(k) => {
-                  choose(k);
+            {frame && liveAccount && (
+              <Options<'minute' | 'close'>
+                accessibilityLabel="估值口径"
+                items={[
+                  ['minute', '盘中估算 · ' + frame.day.slice(5)],
+                  ['close', '正式收盘 · ' + board.through.slice(5)],
+                ]}
+                selected={mode}
+                set={(v) => {
+                  setMode(v);
                   top();
                 }}
-                holdings={() => go('holdings')}
-                pending={() => go('ledger', true)}
               />
             )}
-            {original && page === 'holdings' && <Holdings key={key} account={board.accounts[key]} />}
-            {original && page === 'ledger' && (
-              <Ledger key={key + filter} selected={key} board={board} all={all} changeAll={setAll} initial={filter} />
+            {showMinute ? (
+              <>
+                {c6Mode && (
+                  <Options<C6Id>
+                    accessibilityLabel="C6 子账户"
+                    selected={c6Id}
+                    set={selectC6}
+                    items={c6Ids.map((v) => [v, v] as const)}
+                  />
+                )}
+                {page === 'c4' && (
+                  <Options<C4Id>
+                    accessibilityLabel="C4 账户"
+                    selected={c4Id}
+                    set={selectC4}
+                    items={[
+                      [c4Ids[0], 'C4 月度'],
+                      [c4Ids[1], 'C4-W 周度'],
+                    ]}
+                  />
+                )}
+                <Intraday
+                  account={liveAccount}
+                  label={c6Mode ? c6Id : c4Mode ? c4Id : key}
+                  frame={frame}
+                  through={board.through}
+                  detail={page === 'holdings'}
+                  holdings={() => go('holdings')}
+                />
+              </>
+            ) : (
+              <>
+                {c6Mode && (
+                  <C6Screen
+                    view={bundle?.health?.c6}
+                    board={board}
+                    selected={c6Id}
+                    choose={selectC6}
+                    section={page === 'c6' ? 'overview' : page}
+                    initial={filter}
+                    go={go}
+                  />
+                )}
+                {c4Mode && (
+                  <C4Screen
+                    view={bundle?.health?.c4}
+                    selected={c4Id}
+                    choose={selectC4}
+                    section={page === 'c4' ? 'overview' : page}
+                    standalone={page === 'c4'}
+                    go={go}
+                    board={board}
+                    initial={filter}
+                  />
+                )}
+                {page === 'overview' && original && <WatchBanner board={board} onPress={() => go('risk')} />}
+                {page === 'overview' && original && (
+                  <Overview
+                    c4={bundle?.health?.c4}
+                    openC4={selectC4}
+                    c6={bundle?.health?.c6}
+                    openC6={() => selectC6(c6Id)}
+                    board={board}
+                    capital={capital}
+                    kind={kind}
+                    pick={(k) => {
+                      choose(k);
+                      top();
+                    }}
+                    holdings={() => go('holdings')}
+                    pending={() => go('ledger', true)}
+                  />
+                )}
+                {original && page === 'holdings' && <Holdings key={key} account={board.accounts[key]} />}
+                {original && page === 'ledger' && (
+                  <Ledger
+                    key={key + filter}
+                    selected={key}
+                    board={board}
+                    all={all}
+                    changeAll={setAll}
+                    initial={filter}
+                  />
+                )}
+                {original && page === 'model' && <Model board={board} capital={capital} />}
+                {original && page === 'risk' && <WatchPanel board={board} selected={key} />}
+                {original && page === 'risk' && <Risks board={board} account={board.accounts[key]} />}
+                {page === 'system' && <SystemStatus board={board} health={bundle?.health ?? null} />}
+              </>
             )}
-            {original && page === 'model' && <Model board={board} capital={capital} />}
-            {original && page === 'risk' && <WatchPanel board={board} selected={key} />}
-            {original && page === 'risk' && <Risks board={board} account={board.accounts[key]} />}
-            {page === 'system' && <SystemStatus board={board} health={bundle?.health ?? null} />}
             <View style={styles.footer}>
               <Caption>
                 {c6Mode

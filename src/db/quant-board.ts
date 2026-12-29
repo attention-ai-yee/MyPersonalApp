@@ -228,6 +228,7 @@ export type C6Live = C6Schedule & {
 };
 export type C6View = C6Live | (C6Schedule & { status: 'waiting' }) | { status: 'failed' } | { status: 'syncing' };
 export type Health = Stamp & {
+  intraday?: unknown;
   c6?: C6View;
   c4?: C4View;
   at: string;

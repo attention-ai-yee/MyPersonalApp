@@ -24,11 +24,11 @@ export function useBoard() {
         current = null;
         setResult(fresh);
       }
-      async function load() {
+      async function load(quiet = false) {
         if (!active || !foreground || current) return;
         const request = new AbortController();
         current = request;
-        setResult((previous) => ({ ...previous, refreshing: true }));
+        if (!quiet) setResult((previous) => ({ ...previous, refreshing: true }));
         const stillHere = () => active && foreground && request === current;
         timer = setTimeout(() => {
           if (!stillHere()) return;
@@ -66,8 +66,8 @@ export function useBoard() {
         else clear();
       });
       const interval = setInterval(() => {
-        void load();
-      }, 180000);
+        void load(true);
+      }, 60000);
       void load();
       return () => {
         active = false;
