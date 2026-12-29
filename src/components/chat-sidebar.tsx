@@ -131,6 +131,18 @@ export function ChatSidebar({ conversations, activeId, onSelect, onDelete, onAct
             <Text style={[styles.shortcutText, { color: theme.text }]}>转债看板</Text>
             <Text style={{ color: theme.textSecondary, fontSize: 12 }}>模拟</Text>
           </Pressable>
+          <Pressable accessibilityRole="button" accessibilityLabel="视频工厂"
+            onPress={() => {
+              onClose();
+              if (pathname !== '/video-factory') {
+                router.navigate(('/video-factory?from=' + encodeURIComponent(pathname)) as Href);
+              }
+            }}
+            style={({ pressed }) => [styles.row, { backgroundColor: pressed ? theme.backgroundSelected : 'transparent' }]}>
+            <NavIcon name="play.rectangle" fallback="▷" size={21} color={theme.text} />
+            <Text style={[styles.shortcutText, { color: theme.text }]}>视频工厂</Text>
+            <Text style={{ color: theme.textSecondary, fontSize: 12 }}>看板</Text>
+          </Pressable>
         </View> : undefined}
         renderSectionHeader={({ section }) => (
           <View style={styles.section}>

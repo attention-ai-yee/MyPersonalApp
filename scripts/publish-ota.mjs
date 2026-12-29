@@ -113,6 +113,16 @@ function main() {
   if (!fs.existsSync(bundleFullPath)) {
     throw new Error(`Exported bundle file missing: ${bundleFullPath}`);
   }
+  // Inspect the exported Hermes bytes, not just the working tree. An isolated
+  // checkout can build successfully while dropping an untracked dashboard.
+  const bundle = fs.readFileSync(bundleFullPath);
+  for (const route of ['video-factory', 'quant-cb']) {
+    for (const marker of [`${route}.tsx`, `/${route}?from=`, `/agent/api/${route}/`]) {
+      if (!bundle.includes(marker)) {
+        throw new Error(`OTA cancelled before replacing the live release: missing ${marker}`);
+      }
+    }
+  }
   const bundleDigest = hashFile(bundleFullPath);
 
   const assets = [];
