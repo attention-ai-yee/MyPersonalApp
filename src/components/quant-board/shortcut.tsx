@@ -4,7 +4,6 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { NavIcon } from '@/components/nav-icon';
 import { pageStyles } from '@/components/page-header';
 import { boardOrders, bondWarnings } from '@/db/quant-board';
-import { minuteView } from '@/db/quant-intraday';
 import { useTheme } from '@/hooks/use-theme';
 import { useBoard } from './use-board';
 
@@ -13,18 +12,15 @@ export function BoardShortcut() {
   const router = useRouter();
   const { bundle, error, pairing } = useBoard();
   const board = bundle?.board;
-  const frame = board && minuteView(bundle?.health?.intraday, board);
   const count = board ? boardOrders(board).length : 0;
   const warnings = board && !error ? bondWarnings(board).groups.length : 0;
   const summary = error
     ? pairing
       ? '配对个人 Agent 后查看'
       : '连接异常，点按重试'
-    : frame
-      ? `${frame.phase} · ${frame.taken.slice(0, 5)} 更新`
-      : board
-        ? `${board.through.slice(5).replace('-', '/')} 收盘  ·  ${count ? count + ' 笔待执行' : '暂无挂单'}`
-        : '前向模拟 · 持仓与交易';
+    : board
+      ? `${board.through.slice(5).replace('-', '/')} 收盘  ·  ${count ? count + ' 笔待执行' : '暂无挂单'}`
+      : '前向模拟 · 持仓与交易';
   return (
     <Pressable
       accessibilityRole="button"

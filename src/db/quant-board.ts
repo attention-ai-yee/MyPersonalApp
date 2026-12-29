@@ -228,7 +228,6 @@ export type C6Live = C6Schedule & {
 };
 export type C6View = C6Live | (C6Schedule & { status: 'waiting' }) | { status: 'failed' } | { status: 'syncing' };
 export type Health = Stamp & {
-  intraday?: unknown;
   c6?: C6View;
   c4?: C4View;
   at: string;
@@ -815,7 +814,10 @@ export async function fetchBoard(cfg: Pick<BridgeConfig, 'url' | 'token'>, signa
     }),
   ]);
   const board = parseBoard(raw);
-  const h = pulse as Health | null;
+  // The health feed may include minute quotes for other clients. This board
+  // displays sealed closes only, including on its workbench shortcut.
+  const h = pulse as (Health & { intraday?: unknown }) | null;
+  if (h && typeof h === 'object') delete h.intraday;
   const health =
     stamp(h) &&
     h.through === board.through &&

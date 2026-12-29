@@ -128,6 +128,21 @@ test('only configured HTTPS cloud/PC profiles can use the paired board', async (
   );
 });
 
+test('only sealed balances reach the mobile board even when health includes live data', async () => {
+  const { board, health } = fixture();
+  const pulse = { ...health, intraday: { day: board.next, quotes: { '110001.SH': { price: 999 } } } };
+  const api = client(async (url) => Response.json(url.endsWith('health.json') ? pulse : board));
+  const current = await api.fetchBoard(cfg, signal);
+  assert.equal(current.health.through, board.through);
+  assert.ok(!('intraday' in current.health));
+  assert.deepEqual(current.board.accounts, board.accounts);
+  for (const path of ['app/quant-cb.tsx', 'components/quant-board/shortcut.tsx']) {
+    const screen = readFileSync(join(__dirname, '../src', path), 'utf8');
+    assert.doesNotMatch(screen, /盘中估算|minuteView|quant-intraday|假设盈亏/);
+    assert.match(screen, /board\.through/);
+  }
+});
+
 test('do not present pending orders or non-fills as trades', () => {
   const c = client(),
     { board } = fixture();
